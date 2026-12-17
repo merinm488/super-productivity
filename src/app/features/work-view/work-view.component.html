@@ -351,9 +351,9 @@
                         mat-stroked-button
                       >
                         <mat-icon>playlist_add</mat-icon>
-                        <!-- "more" only reads right next to finished tasks. -->
+                        <!-- The released Today screen uses “Add more” even on an empty list. -->
                         {{
-                          (isAllDone
+                          (isAllDone || useClassicTodayEmptyState()
                             ? T.WW.ADD_MORE
                             : T.F.TASK.ADD_TASK_BAR.TOOLTIP_ADD_TASK
                           ) | translate

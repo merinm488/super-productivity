@@ -81,7 +81,9 @@ The opt-in web build puts Holm in the provider dropdown. A regular
 `npm run buildFrontend:prodWeb` build did not show Holm in the default
 settings (unit-tested); the alternate build is selected solely by the
 `HOLM_WEB_BUILD=true` Angular compile-time define. `holm/web/` is generated
-locally and ignored by Git. A source tag alone is not a deployable app.
+locally and ignored by Git. A source tag alone is not a deployable app. The
+Holm build uses the `v20.3.2` empty Today illustration, hint, and **Add more**
+button with the newer sync engine. This is not a rollback of other screens.
 
 The production web build was copied to `holm/web/`
 (809 files, ~23 MB after source maps are excluded), validated and deployed to

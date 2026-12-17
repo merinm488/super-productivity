@@ -55,6 +55,7 @@ import { delay, filter, map, observeOn, switchMap } from 'rxjs/operators';
 import { of } from 'rxjs';
 import { fadeAnimation } from '../../ui/animations/fade.ani';
 import { T } from '../../t.const';
+import { IS_HOLM_WEB_BUILD } from '../../op-log/sync-providers/holm/holm-build.const';
 import { INBOX_PROJECT } from '../project/project.const';
 import { workViewProjectChangeAnimation } from '../../ui/animations/work-view-project-change.ani';
 import { WorkContextService } from '../work-context/work-context.service';
@@ -344,6 +345,12 @@ export class WorkViewComponent implements OnInit, OnChanges, OnDestroy {
 
   hasDoneTasks = computed(() => this.doneTasks().length > 0);
 
+  // Match the released Today screen in the Holm web bundle, without changing
+  // the default UI or downgrading the sync engine.
+  protected readonly useClassicTodayEmptyState = computed(
+    () => IS_HOLM_WEB_BUILD && this._isTodayContext(),
+  );
+
   // Only when the list is truly empty: overdue, later-today or backlog tasks
   // on screen would contradict a sentence telling the user to add tasks.
   emptyStateHint = computed(() => {
@@ -359,7 +366,9 @@ export class WorkViewComponent implements OnInit, OnChanges, OnDestroy {
     ) {
       return null;
     }
-    return getEmptyStateHint(ctx);
+    return this.useClassicTodayEmptyState()
+      ? T.WW.EMPTY_HINT_TODAY
+      : getEmptyStateHint(ctx);
   });
 
   /** Which illustrated welcome an empty list gets; the Inbox and tags keep the plain hint. */
@@ -369,7 +378,7 @@ export class WorkViewComponent implements OnInit, OnChanges, OnDestroy {
       return null;
     }
     if (this._isTodayContext()) {
-      return 'today';
+      return this.useClassicTodayEmptyState() ? null : 'today';
     }
     const isProject = this._activeWorkContext()?.type === WorkContextType.PROJECT;
     return isProject && !this.isInbox() ? 'project' : null;

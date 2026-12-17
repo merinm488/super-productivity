@@ -211,6 +211,20 @@ let clients = [];
 try {
   const [a, b] = await Promise.all(sessions.map(newClient));
   clients = [a, b];
+  const todayEmpty = a.page.locator('work-view .add-more-or-finish');
+  await todayEmpty
+    .getByText(
+      'Today shows what you plan to do today. Add a task here, or plan one from your Inbox or the Planner.',
+      { exact: true },
+    )
+    .waitFor({ state: 'visible' });
+  assert.equal(await todayEmpty.locator('img[src="assets/illu/horizon.svg"]').count(), 1);
+  assert.equal(
+    await todayEmpty.locator('img[src="assets/illu/horizon-dark.svg"]').count(),
+    1,
+  );
+  await todayEmpty.getByRole('button', { name: 'Add more', exact: true }).click();
+
   const taskA = 'Holm seeded browser A task';
   const taskB = 'Holm follow-up browser B task';
   await addTask(a.page, taskA);
