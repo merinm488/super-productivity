@@ -2,6 +2,11 @@
 // Bodies are opaque: the client must perform Super Productivity encryption and merging.
 const COLLECTION = 'sync_files';
 const MAX_BYTES = 512 * 1024;
+// The file adapter force-writes backup artifacts and freshly generated state
+// blobs. Primary/ops files must NEVER bypass CAS on this transport.
+const forceSafePath = (path) =>
+  ['sync-data.json.bak', 'sync-ops.json.bak', 'sync-state.json.bak'].includes(path) ||
+  /^sync-state__[0-9]+__[A-Za-z0-9_-]+\.json$/.test(path);
 const noCache = { 'Cache-Control': 'no-store' };
 // Same wire marker produced by the file-based client. This checks shape, NOT
 // encryption authenticity; only the client's encryption password can do that.
@@ -24,6 +29,11 @@ const validPath = (path) =>
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/holm-sync/session') {
+      if (request.method !== 'GET') return fail('METHOD_NOT_ALLOWED', 405);
+      const member = env.holm.auth.getMember();
+      return member ? reply({ memberId: member.id }) : fail('UNAUTHORIZED', 401);
+    }
     if (url.pathname !== '/api/holm-sync/file') return env.holm.web.fetch(request);
     if (!['GET', 'HEAD', 'PUT', 'DELETE'].includes(request.method)) return fail('METHOD_NOT_ALLOWED', 405);
     if (!env.holm.auth.isLoggedIn()) return fail('UNAUTHORIZED', 401);
@@ -72,13 +82,15 @@ export default {
     let body;
     try { body = JSON.parse(raw); } catch { return fail('INVALID_JSON', 400); }
     if (!body || typeof body !== 'object' || typeof body.dataStr !== 'string' ||
-        !(body.revToMatch === null || (typeof body.revToMatch === 'string' && /^[1-9][0-9]*$/.test(body.revToMatch)))) {
+        !(body.revToMatch === null || (typeof body.revToMatch === 'string' && /^[1-9][0-9]*$/.test(body.revToMatch))) ||
+        (body.force !== undefined && typeof body.force !== 'boolean')) {
       return fail('INVALID_REQUEST', 400);
     }
+    if (body.force && !forceSafePath(path)) return fail('FORCE_OVERWRITE_UNSUPPORTED', 409);
     if (!encryptedFile(body.dataStr)) return fail('ENCRYPTION_REQUIRED', 400);
     const result = ds.transaction((tx) => {
       const doc = tx.findOne(COLLECTION, { path });
-      if (doc && !doc.deleted ? String(doc.revision) !== body.revToMatch : body.revToMatch !== null) {
+      if (!body.force && (doc && !doc.deleted ? String(doc.revision) !== body.revToMatch : body.revToMatch !== null)) {
         return null;
       }
       const revision = doc ? doc.revision + 1 : 1;

@@ -10,6 +10,7 @@ export default defineConfig({
     'src/local-file.ts',
     'src/super-sync.ts',
     'src/onedrive.ts',
+    'src/holm.ts',
     'src/http.ts',
     'src/errors.ts',
     'src/credential-store.ts',

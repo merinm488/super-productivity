@@ -2,16 +2,21 @@
 
 This directory is **not yet a working Super Productivity sync provider**. It is a small,
 optional Holm App Spec v1 backend to test whether Holm member storage can provide
-an atomic file-sync transport. The existing SuperSync, Docker, WebDAV and other
-sync paths are untouched. Nothing in the app currently calls this endpoint.
+an atomic file-sync transport. An **unregistered browser-only client transport**
+now lives in `packages/sync-providers/src/file-based/holm/holm.ts`; nothing in the
+app currently calls it or offers Holm in the settings. The existing SuperSync,
+Docker, WebDAV and other sync paths are untouched.
 
 ## What is implemented
 
-`api/main.js` exposes `GET`, `HEAD`, `PUT` and `DELETE /api/holm-sync/file?path=<file>`.
-It stores an **opaque** `dataStr` per signed-in member in `env.holm.app.member.ds`.
-A DS transaction compares revisions and mutates atomically; stale writes return 409.
-Deletes leave tombstones so revisions never reset after delete/recreate. Uploads are
-capped at 512 KiB per JSON request. PUT/DELETE require an exact same-origin `Origin`
+`api/main.js` exposes `GET /api/holm-sync/session` and `GET`, `HEAD`, `PUT`,
+`DELETE /api/holm-sync/file?path=<file>`. The session probe returns the signed-in
+member ID (or 401). The file routes store an **opaque** `dataStr` per signed-in
+member in `env.holm.app.member.ds`. A DS transaction compares revisions and
+mutates atomically; stale writes return 409. Deletes leave tombstones so
+revisions never reset after delete/recreate. Force PUT is limited to three
+`.bak` artifact names and generated `sync-state__...` files; primary files
+cannot be force overwritten. Uploads are capped at 512 KiB per JSON request. PUT/DELETE require an exact same-origin `Origin`
 header. The server rejects plaintext file markers and malformed ciphertext shapes,
 but **cannot verify encryption**: the future client provider must encrypt before
 upload, require a key, and reject plaintext downloads. The body-shape check alone
@@ -36,6 +41,8 @@ An existing file requires that revision on PUT. DELETE requires an
 ```sh
 node --test holm/tests/api.test.mjs
 holm app validate ./holm --spec-v1
+npm run sync-providers:build
+npm run sync-providers:test
 ```
 
 Unit tests use mocked storage; the validator checks only confined ingestion.
@@ -46,7 +53,9 @@ confirmed: anonymous GET 401, Alice PUT/GET 200, Bob GET 404, concurrent PUTs
 with the same revision producing exactly one 200 and one 409, cross-origin PUT
 403, plaintext upload 400, stale DELETE 409, successful DELETE/recreate with
 revision increasing from 2 to 4, data persisting after server restart, and
-oversized upload 413. The disposable server was stopped after testing. This
+oversized upload 413. A second disposable test confirmed session probe 401/200,
+backup force PUT twice (revisions 1 and 2), and primary force PUT refused (409).
+Both disposable servers were stopped and test databases removed after testing. This
 is **not** a real Super Productivity client test. The installed binary is
 0.321.0; the linked Holm reference is 0.327.0. Re-run on the target version.
 
@@ -63,14 +72,18 @@ no real user data should be uploaded.
 1. Complete the Holm spike: storage quota, larger real encrypted file-based
    envelopes, SPA/static build, service worker, and authentication beyond browser
    sessions. Exercise real clients and repeat against the intended Holm version.
-2. Add a client provider within `packages/sync-providers` and app-side factory
-   wiring, respecting `docs/sync-and-op-log/contributor-sync-model.md` and the
-   existing file-based sync contract. Test format v2/v3, first sync, retries,
-   conflict recovery and offline multi-client updates. Decide whether a file
-   transport is appropriate or operation-based sync needs a separate protocol.
-   **Current contract is incomplete:** the file adapter force-overwrites backup
-   and generated state files, while this spike rejects all unconditional writes.
-   Never extend force overwrite to the primary sync file without a recovery design.
+2. Wire the client provider into the app behind an **explicit Holm-only web
+   build/configuration** after resolving the safety gaps. The class in
+   `@sp/sync-providers/holm` uses same-origin browser `fetch`, maps HTTP 404/409
+   to the existing sync errors, checks encrypted transport shapes and refuses
+   unsafe primary force writes. It is not registered in the provider factory
+   or settings; running package tests does not test any full sync. Respect
+   `docs/sync-and-op-log/contributor-sync-model.md` and the file-sync contract.
+   Test format v2/v3, first sync, retries, conflict recovery and offline
+   multi-client updates. Decide whether file transport is viable or whether
+   operation-based sync needs a separate protocol. **Contract gap:** the
+   existing file adapter does force-overwrite primary files in some recovery
+   paths. Those currently fail closed rather than risk data loss.
 3. Design auth for Electron/Android/iOS. Holm browser sessions are domain-scoped;
    this proof uses those sessions only and **cannot yet authenticate native clients**.
    Never copy a browser session cookie into a different origin or embed admin keys.

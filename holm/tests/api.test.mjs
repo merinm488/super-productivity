@@ -22,7 +22,7 @@ function fixture() {
   };
   const env = {
     holm: {
-      auth: { isLoggedIn: () => loggedIn },
+      auth: { isLoggedIn: () => loggedIn, getMember: () => loggedIn ? { id: user } : null },
       app: { member: { ds } },
       web: { fetch: () => new Response('static') },
     },
@@ -37,8 +37,19 @@ function fixture() {
     const response = await handler.fetch(req, env);
     return { status: response.status, body: method === 'HEAD' ? null : await response.json(), headers: response.headers };
   }
-  return { call, setUser: (id) => { user = id; }, setLoggedIn: (value) => { loggedIn = value; } };
+  async function session() {
+    const response = await handler.fetch(new Request('https://example.test/api/holm-sync/session'), env);
+    return { status: response.status, body: await response.json() };
+  }
+  return { call, session, setUser: (id) => { user = id; }, setLoggedIn: (value) => { loggedIn = value; } };
 }
+
+test('session probe is member-scoped and fails closed when signed out', async () => {
+  const f = fixture();
+  assert.deepEqual(await f.session(), { status: 200, body: { memberId: 'alice' } });
+  f.setLoggedIn(false);
+  assert.equal((await f.session()).status, 401);
+});
 
 test('create, conditional update, tombstone, and recreate preserve monotonic revisions', async () => {
   const { call } = fixture();
@@ -55,6 +66,19 @@ test('create, conditional update, tombstone, and recreate preserve monotonic rev
   assert.equal((await call('GET')).status, 404);
   assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: third, revToMatch: null })).body, { rev: '4' });
   assert.deepEqual((await call('GET')).body, { dataStr: third, rev: '4' });
+});
+
+test('force writes are restricted to backups and generated state artifacts', async () => {
+  const { call } = fixture();
+  const one = ciphertext('one');
+  const two = ciphertext('two');
+  assert.equal((await call('PUT', 'sync-data.json', { dataStr: one, revToMatch: null, force: true })).status, 409);
+  assert.deepEqual((await call('PUT', 'sync-data.json.bak', { dataStr: one, revToMatch: null, force: true })).body, { rev: '1' });
+  assert.deepEqual((await call('PUT', 'sync-data.json.bak', { dataStr: two, revToMatch: null, force: true })).body, { rev: '2' });
+  assert.deepEqual((await call('GET', 'sync-data.json.bak')).body, { dataStr: two, rev: '2' });
+  assert.equal((await call('PUT', 'sync-ops.json', { dataStr: one, revToMatch: null, force: true })).status, 409);
+  assert.deepEqual((await call('PUT', 'sync-state__5__a1.json', { dataStr: one, revToMatch: null, force: true })).body, { rev: '1' });
+  assert.equal((await call('PUT', 'sync-state__5__a1.json/other', { dataStr: one, revToMatch: null, force: true })).status, 409);
 });
 
 test('member isolation and same-origin writes', async () => {

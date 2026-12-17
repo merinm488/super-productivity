@@ -54,6 +54,16 @@
         "default": "./dist/onedrive.js"
       }
     },
+    "./holm": {
+      "import": {
+        "types": "./dist/holm.d.mts",
+        "default": "./dist/holm.mjs"
+      },
+      "require": {
+        "types": "./dist/holm.d.ts",
+        "default": "./dist/holm.js"
+      }
+    },
     "./http": {
       "import": {
         "types": "./dist/http.d.mts",

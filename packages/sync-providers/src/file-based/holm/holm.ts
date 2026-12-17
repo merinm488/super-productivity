@@ -1,0 +1,169 @@
+import type { SyncCredentialStorePort } from '../../credential-store-port';
+import type { FileSyncProvider } from '../../provider-types';
+import type { WebFetchFactory } from '../../platform/web-fetch-factory';
+import {
+  AuthFailSPError,
+  HttpNotOkAPIError,
+  InvalidDataSPError,
+  RemoteFileNotFoundAPIError,
+  TooManyRequestsAPIError,
+  UploadRevToMatchMismatchAPIError,
+} from '../../errors';
+
+export const PROVIDER_ID_HOLM = 'Holm' as const;
+export type HolmPrivateCfg = Record<string, never>;
+
+export interface HolmDeps {
+  /** Must use the browser's current same-origin fetch, never an external API URL. */
+  webFetch: WebFetchFactory;
+  credentialStore: SyncCredentialStorePort<typeof PROVIDER_ID_HOLM, HolmPrivateCfg>;
+}
+
+const FILE_ENDPOINT = '/api/holm-sync/file';
+const SESSION_ENDPOINT = '/api/holm-sync/session';
+const isRevision = (value: unknown): value is string =>
+  typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
+
+// The server performs the same *structural* check. It cannot prove E2EE;
+// the calling file-based adapter MUST encrypt before invoking uploadFile.
+const isEncryptedFile = (value: unknown): value is string => {
+  if (typeof value !== 'string') return false;
+  const match = /^pf_C?E\d+(?:\.\d+)?__([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match || match[1].length % 4 !== 0) return false;
+  const padding = match[1].endsWith('==') ? 2 : match[1].endsWith('=') ? 1 : 0;
+  const byteLength = (match[1].length / 4) * 3;
+  return byteLength - padding >= 28;
+};
+
+const forceSafePath = (path: string): boolean =>
+  ['sync-data.json.bak', 'sync-ops.json.bak', 'sync-state.json.bak'].includes(path) ||
+  /^sync-state__[0-9]+__[A-Za-z0-9_-]+\.json$/.test(path);
+
+/**
+ * Browser-only Holm file transport; deliberately NOT registered in the app yet.
+ * No session cookie or credential is copied to another origin. The existing
+ * file-sync adapter owns encryption, envelope format and conflict resolution.
+ * This transport owns only conditional HTTP file operations.
+ */
+export class HolmFileSyncProvider implements FileSyncProvider<
+  typeof PROVIDER_ID_HOLM,
+  HolmPrivateCfg
+> {
+  readonly id = PROVIDER_ID_HOLM;
+  readonly isUploadForcePossible = false; // Primary force overwrite needs a recovery design.
+  readonly maxConcurrentRequests = 1;
+  readonly privateCfg: HolmDeps['credentialStore'];
+
+  constructor(private readonly _deps: HolmDeps) {
+    this.privateCfg = _deps.credentialStore;
+  }
+
+  async isReady(): Promise<boolean> {
+    const response = await this._request(SESSION_ENDPOINT, { method: 'GET' });
+    if (response.status === 401) return false;
+    await this._assertOk(response);
+    const body: unknown = await response.json();
+    return (
+      !!body &&
+      typeof body === 'object' &&
+      typeof (body as { memberId?: unknown }).memberId === 'string'
+    );
+  }
+
+  async setPrivateCfg(cfg: HolmPrivateCfg): Promise<void> {
+    await this.privateCfg.setComplete(cfg);
+  }
+
+  async getFileRev(
+    targetPath: string,
+    _localRev: string | null,
+  ): Promise<{ rev: string }> {
+    const response = await this._request(this._fileUrl(targetPath), { method: 'HEAD' });
+    await this._assertOk(response);
+    const rev = response.headers.get('X-Sync-Revision');
+    if (!isRevision(rev)) throw new InvalidDataSPError('Holm revision is missing');
+    return { rev };
+  }
+
+  async downloadFile(targetPath: string): Promise<{ rev: string; dataStr: string }> {
+    const response = await this._request(this._fileUrl(targetPath), { method: 'GET' });
+    await this._assertOk(response);
+    const body: unknown = await response.json();
+    const data = body as { rev?: unknown; dataStr?: unknown } | null;
+    if (!data || !isRevision(data.rev) || !isEncryptedFile(data.dataStr)) {
+      throw new InvalidDataSPError('Holm sync file has an invalid envelope');
+    }
+    return { rev: data.rev, dataStr: data.dataStr };
+  }
+
+  async uploadFile(
+    targetPath: string,
+    dataStr: string,
+    revToMatch: string | null,
+    isForceOverwrite = false,
+  ): Promise<{ rev: string }> {
+    if (!isEncryptedFile(dataStr))
+      throw new InvalidDataSPError('Holm requires an encrypted sync file');
+    if (revToMatch !== null && !isRevision(revToMatch)) {
+      throw new InvalidDataSPError('Holm requires a valid revision');
+    }
+    if (isForceOverwrite && !forceSafePath(targetPath)) {
+      throw new InvalidDataSPError('Holm primary sync files cannot be force overwritten');
+    }
+    const response = await this._request(this._fileUrl(targetPath), {
+      method: 'PUT',
+      headers: new Headers([['Content-Type', 'application/json']]),
+      body: JSON.stringify({ dataStr, revToMatch, force: isForceOverwrite }),
+    });
+    await this._assertOk(response);
+    const body: unknown = await response.json();
+    const rev = (body as { rev?: unknown } | null)?.rev;
+    if (!isRevision(rev))
+      throw new InvalidDataSPError('Holm upload response has no revision');
+    return { rev };
+  }
+
+  async removeFile(targetPath: string): Promise<void> {
+    const { rev } = await this.getFileRev(targetPath, null);
+    const response = await this._request(this._fileUrl(targetPath), {
+      method: 'DELETE',
+      headers: new Headers([['X-Sync-Revision', rev]]),
+    });
+    await this._assertOk(response);
+  }
+
+  private _fileUrl(path: string): string {
+    if (
+      !path ||
+      path.length > 256 ||
+      path.startsWith('/') ||
+      path.endsWith('/') ||
+      !path
+        .split('/')
+        .every(
+          (segment) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(segment) && segment !== '..',
+        )
+    ) {
+      throw new InvalidDataSPError('Invalid Holm sync file path');
+    }
+    return `${FILE_ENDPOINT}?path=${encodeURIComponent(path)}`;
+  }
+
+  private _request(path: string, init: RequestInit): Promise<Response> {
+    return this._deps.webFetch()(path, {
+      ...init,
+      credentials: 'same-origin',
+      redirect: 'error',
+    });
+  }
+
+  private async _assertOk(response: Response): Promise<void> {
+    if (response.ok) return;
+    if (response.status === 404) throw new RemoteFileNotFoundAPIError();
+    if (response.status === 409) throw new UploadRevToMatchMismatchAPIError();
+    if (response.status === 401 || response.status === 403) throw new AuthFailSPError();
+    if (response.status === 429) throw new TooManyRequestsAPIError({ status: 429 });
+    // Do not read/log body: server replies and file paths may contain user data.
+    throw new HttpNotOkAPIError(response);
+  }
+}
