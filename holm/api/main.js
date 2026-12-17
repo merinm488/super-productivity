@@ -1,0 +1,82 @@
+// Experimental, browser-only file transport. NOT a SuperSync protocol implementation.
+// Bodies are opaque: the client must perform Super Productivity encryption and merging.
+const COLLECTION = 'sync_files';
+const MAX_BYTES = 512 * 1024;
+const noCache = { 'Cache-Control': 'no-store' };
+
+const reply = (body, status = 200) => Response.json(body, { status, headers: noCache });
+const fail = (code, status) => reply({ error: code }, status);
+
+// The path is a query parameter, never a URL path segment (Holm rejects encoded slashes).
+const validPath = (path) =>
+  typeof path === 'string' && path.length > 0 && path.length <= 256 &&
+  !path.startsWith('/') && !path.endsWith('/') &&
+  path.split('/').every((segment) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(segment) && segment !== '..');
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname !== '/api/holm-sync/file') return env.holm.web.fetch(request);
+    if (!['GET', 'HEAD', 'PUT', 'DELETE'].includes(request.method)) return fail('METHOD_NOT_ALLOWED', 405);
+    if (!env.holm.auth.isLoggedIn()) return fail('UNAUTHORIZED', 401);
+
+    // Holm sessions belong to this exact host. Do not accept cross-origin cookie writes.
+    if (request.method === 'PUT' || request.method === 'DELETE') {
+      const origin = request.headers.get('Origin');
+      if (origin !== url.origin) return fail('ORIGIN_REQUIRED', 403);
+    }
+
+    const path = url.searchParams.get('path');
+    if (!validPath(path)) return fail('INVALID_PATH', 400);
+    const ds = env.holm.app.member.ds;
+    const lookup = () => ds.findOne(COLLECTION, { path });
+
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const doc = lookup();
+      if (!doc || doc.deleted) return fail('NOT_FOUND', 404);
+      if (request.method === 'HEAD') return new Response(null, {
+        status: 200, headers: { ...noCache, 'X-Sync-Revision': String(doc.revision) },
+      });
+      return reply({ rev: String(doc.revision), dataStr: doc.dataStr });
+    }
+
+    // The comparison and mutation MUST happen in the same Holm DS transaction.
+    // No awaits or calls to KV/S3/network inside it. This prevents lost updates.
+    if (request.method === 'DELETE') {
+      const rev = request.headers.get('X-Sync-Revision');
+      if (!rev || !/^[1-9][0-9]*$/.test(rev)) return fail('REVISION_REQUIRED', 400);
+      const result = ds.transaction((tx) => {
+        const doc = tx.findOne(COLLECTION, { path });
+        if (!doc || doc.deleted) return 'NOT_FOUND';
+        if (String(doc.revision) !== rev) return 'REVISION_MISMATCH';
+        tx.update(COLLECTION, { id: doc.id }, { $set: { deleted: true, dataStr: '', revision: doc.revision + 1 } });
+        return 'OK';
+      });
+      return result === 'OK' ? reply({ ok: true }) : fail(result, result === 'NOT_FOUND' ? 404 : 409);
+    }
+
+    if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')) return fail('JSON_REQUIRED', 415);
+    // Cap the request before parsing; do not log or inspect the opaque ciphertext.
+    const declaredSize = Number(request.headers.get('Content-Length'));
+    if (declaredSize > MAX_BYTES) return fail('PAYLOAD_TOO_LARGE', 413);
+    const raw = await request.text();
+    if (new TextEncoder().encode(raw).byteLength > MAX_BYTES) return fail('PAYLOAD_TOO_LARGE', 413);
+    let body;
+    try { body = JSON.parse(raw); } catch { return fail('INVALID_JSON', 400); }
+    if (!body || typeof body !== 'object' || typeof body.dataStr !== 'string' ||
+        !(body.revToMatch === null || (typeof body.revToMatch === 'string' && /^[1-9][0-9]*$/.test(body.revToMatch)))) {
+      return fail('INVALID_REQUEST', 400);
+    }
+    const result = ds.transaction((tx) => {
+      const doc = tx.findOne(COLLECTION, { path });
+      if (doc && !doc.deleted ? String(doc.revision) !== body.revToMatch : body.revToMatch !== null) {
+        return null;
+      }
+      const revision = doc ? doc.revision + 1 : 1;
+      if (doc) tx.update(COLLECTION, { id: doc.id }, { $set: { dataStr: body.dataStr, deleted: false, revision } });
+      else tx.insert(COLLECTION, { path, dataStr: body.dataStr, deleted: false, revision });
+      return String(revision);
+    });
+    return result === null ? fail('REVISION_MISMATCH', 409) : reply({ rev: result });
+  },
+};

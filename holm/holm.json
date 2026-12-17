@@ -1,0 +1,6 @@
+{
+  "name": "super-productivity-holm-adapter",
+  "title": "Super Productivity",
+  "description": "Experimental Holm sync transport for Super Productivity",
+  "web": { "spa": true }
+}

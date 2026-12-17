@@ -1,0 +1,71 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import handler from '../api/main.js';
+
+function fixture() {
+  const users = new Map();
+  let user = 'alice';
+  let loggedIn = true;
+  const collection = () => {
+    if (!users.has(user)) users.set(user, new Map());
+    return users.get(user);
+  };
+  const ds = {
+    findOne(_name, { path }) { return collection().get(path) ?? null; },
+    insert(_name, doc) { collection().set(doc.path, { id: doc.path, ...doc }); },
+    update(_name, { id }, { $set }) {
+      collection().set(id, { ...collection().get(id), ...$set });
+    },
+    transaction(fn) { return fn(ds); },
+  };
+  const env = {
+    holm: {
+      auth: { isLoggedIn: () => loggedIn },
+      app: { member: { ds } },
+      web: { fetch: () => new Response('static') },
+    },
+  };
+  async function call(method, path = 'sync-data.json', body, origin = 'https://example.test') {
+    const headers = new Headers();
+    if (method === 'PUT' || method === 'DELETE') headers.set('Origin', origin);
+    if (method === 'PUT') headers.set('Content-Type', 'application/json');
+    if (method === 'DELETE') headers.set('X-Sync-Revision', body);
+    const req = new Request(`https://example.test/api/holm-sync/file?path=${encodeURIComponent(path)}`,
+      { method, headers, body: method === 'PUT' ? JSON.stringify(body) : undefined });
+    const response = await handler.fetch(req, env);
+    return { status: response.status, body: method === 'HEAD' ? null : await response.json(), headers: response.headers };
+  }
+  return { call, setUser: (id) => { user = id; }, setLoggedIn: (value) => { loggedIn = value; } };
+}
+
+test('create, conditional update, tombstone, and recreate preserve monotonic revisions', async () => {
+  const { call } = fixture();
+  assert.equal((await call('GET')).status, 404);
+  assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: 'encrypted-1', revToMatch: null })).body, { rev: '1' });
+  assert.equal((await call('PUT', 'sync-data.json', { dataStr: 'stale', revToMatch: null })).status, 409);
+  assert.equal((await call('HEAD')).headers.get('X-Sync-Revision'), '1');
+  assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: 'encrypted-2', revToMatch: '1' })).body, { rev: '2' });
+  assert.equal((await call('DELETE', 'sync-data.json', '1')).status, 409);
+  assert.deepEqual((await call('DELETE', 'sync-data.json', '2')).body, { ok: true });
+  assert.equal((await call('GET')).status, 404);
+  assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: 'encrypted-3', revToMatch: null })).body, { rev: '4' });
+  assert.deepEqual((await call('GET')).body, { dataStr: 'encrypted-3', rev: '4' });
+});
+
+test('member isolation and same-origin writes', async () => {
+  const f = fixture();
+  await f.call('PUT', 'sync-ops.json', { dataStr: 'alice', revToMatch: null });
+  f.setUser('bob');
+  assert.equal((await f.call('GET', 'sync-ops.json')).status, 404);
+  assert.equal((await f.call('PUT', 'sync-ops.json', { dataStr: 'bob', revToMatch: null }, 'https://evil.test')).status, 403);
+  f.setLoggedIn(false);
+  assert.equal((await f.call('GET', 'sync-ops.json')).status, 401);
+});
+
+test('rejects malformed paths, payloads and missing revisions', async () => {
+  const { call } = fixture();
+  assert.equal((await call('PUT', '../other', { dataStr: 'x', revToMatch: null })).status, 400);
+  assert.equal((await call('PUT', 'good.json', { dataStr: 'x', revToMatch: '0' })).status, 400);
+  assert.equal((await call('PUT', 'good.json', { dataStr: 'x'.repeat(600_000), revToMatch: null })).status, 413);
+  assert.equal((await call('DELETE', 'good.json', '0')).status, 400);
+});
