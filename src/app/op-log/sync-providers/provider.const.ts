@@ -5,6 +5,7 @@ export enum SyncProviderId {
   'WebDAV' = 'WebDAV',
   'LocalFile' = 'LocalFile',
   'SuperSync' = 'SuperSync',
+  'Holm' = 'Holm',
   'Nextcloud' = 'Nextcloud',
 }
 

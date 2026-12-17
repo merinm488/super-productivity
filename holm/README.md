@@ -1,11 +1,11 @@
-# Holm sync adapter — experimental server spike
+# Holm sync adapter — experimental web-only fork
 
-This directory is **not yet a working Super Productivity sync provider**. It is a small,
-optional Holm App Spec v1 backend to test whether Holm member storage can provide
-an atomic file-sync transport. An **unregistered browser-only client transport**
-now lives in `packages/sync-providers/src/file-based/holm/holm.ts`; nothing in the
-app currently calls it or offers Holm in the settings. The existing SuperSync,
-Docker, WebDAV and other sync paths are untouched.
+This fork adds an **opt-in Holm web build** with Holm as a selectable sync
+provider. It uses the existing local-first file-sync engine and requires a
+Holm browser session and client-side encryption password before syncing.
+The ordinary npm/Docker builds and other sync providers remain available.
+This is not a replacement for SuperSync's operation API, native clients, or
+production deployments; read the limitations below before trying it.
 
 ## What is implemented
 
@@ -20,9 +20,7 @@ The file routes store an **opaque** `dataStr` per signed-in member in
 `env.holm.app.member.ds`. For every file/snapshot request, a configured client
 sends its pinned member ID in `X-SP-Sync-Member`; Holm compares it against the
 current session before touching storage. This ID is not a credential. A DS
-transaction compares revisions and
-mutates atomically; stale writes return 409. Deletes leave tombstones so
-revisions never reset after delete/recreate. Force PUT is limited to three
+transaction compares revisions and mutates atomically; stale writes return 409. Deletes leave tombstones so revisions never reset after delete/recreate. Force PUT is limited to three
 `.bak` artifact names and generated `sync-state__...` files; primary files
 cannot be force overwritten. Uploads are capped at 512 KiB per JSON request.
 PUT/DELETE require an exact same-origin `Origin` header. The server rejects
@@ -31,13 +29,17 @@ but **cannot verify encryption**: the future client provider must encrypt before
 upload, require a key, and reject plaintext downloads. The body-shape check alone
 is not a security guarantee.
 
-Example _after deploying to a disposable Holm node_, while signed in at the
-app's host (use a same-origin browser request, not an unauthenticated curl):
+Illustrative wire shape (not copy-paste runnable: `dataStr` must be produced
+by Super Productivity's encryption code). Use only on a disposable Holm node
+while signed in at the app's host:
 
 ```js
 await fetch('/api/holm-sync/snapshot', {
   method: 'PUT',
-  headers: { 'Content-Type': 'application/json' },
+  headers: {
+    'Content-Type': 'application/json',
+    'X-SP-Sync-Member': '<member ID returned by /api/holm-sync/session>',
+  },
   body: JSON.stringify({
     primaryPath: 'sync-data.json',
     dataStr: 'pf_CE3__<base64-encrypted-envelope>',
@@ -57,9 +59,10 @@ node --test holm/tests/api.test.mjs
 holm app validate ./holm --spec-v1
 npm run sync-providers:build
 npm run sync-providers:test
-node scripts/build-holm-web.mjs  # builds the existing web app into ignored holm/web/
+node scripts/build-holm-web.mjs  # opt-in build into ignored holm/web/
 # Then, on a disposable node only:
 holm app deploy ./holm --spec-v1 --host sp-adapter.holm.localhost
+# Configure a real Holm sign-in method for production; dev-login is loopback only.
 ```
 
 Unit tests use mocked storage; the validator checks only confined ingestion.
@@ -74,7 +77,13 @@ oversized upload 413. A second disposable test confirmed session probe 401/200,
 backup force PUT twice (revisions 1 and 2), and primary force PUT refused (409).
 Both disposable servers were stopped and test databases removed after testing.
 
-The existing production web build was subsequently copied to `holm/web/`
+The opt-in web build puts Holm in the provider dropdown. A regular
+`npm run buildFrontend:prodWeb` build did not show Holm in the default
+settings (unit-tested); the alternate build is selected solely by the
+`HOLM_WEB_BUILD=true` Angular compile-time define. `holm/web/` is generated
+locally and ignored by Git; a release tag needs reviewed, committed assets.
+
+The production web build was copied to `holm/web/`
 (809 files, ~23 MB after source maps are excluded), validated and deployed to
 another disposable loopback-only Holm 0.321.0 node. Root, SPA fallback, `sw.js`,
 `ngsw-worker.js` and `ngsw.json` served successfully. A signed-in Chromium
@@ -94,71 +103,66 @@ headers, so the binding uses `X-SP-Sync-Member` (the first attempted header was
 not visible to app code). A later disposable-node run tested
 two simultaneous snapshot commits at the same revision: one won, one got 409,
 and the backup and primary both held the winner. Data survived a page reload;
-conditional delete succeeded. The app-side file-sync adapter now knows how
-to call `HolmFileSyncProvider.uploadSnapshotPair`, but that path is **not reached
-by a real app sync yet** because Holm is not registered as an app provider.
-Run the live test only against a disposable loopback Holm node. Set
+conditional delete succeeded. The app-side file-sync adapter calls
+`HolmFileSyncProvider.uploadSnapshotPair` when Holm commits a snapshot.
+Run the live transport test only against a disposable loopback Holm node. Set
 `HOLM_TEST_ORIGIN` to its HTTP app origin, `HOLM_TEST_SESSION_A/B` to separate
 exact-host sessions for **one** test member, `HOLM_TEST_SESSION_OTHER` to a
 session for a **different** test member, and optionally `HOLM_TEST_CHROMIUM`
 to a local Chromium executable. Do **not** use production session tokens.
-This test exercises the transport with test data;
-it is **not** Super Productivity's own end-to-end sync, offline merge or
-conflict-recovery path. The installed Holm binary is 0.321.0; the linked
-reference is 0.327.0. Re-run on the target version.
+This test exercises the transport with test data; it does not exercise the
+Super Productivity UI. `holm/tests/app-sync.e2e.mjs` does: on a fresh
+disposable node, two independent signed-in browser contexts set the same
+password, sync a real task from browser A to B, add a task on B and sync it
+back to A. The v2 test passed on Holm 0.321.0 and verified that the stored
+sync file is marked encrypted, contains no plaintext task title, and both
+tasks remain visible after A reloads. The first real app test exposed a
+bundler-specific error-class identity mismatch: the provider's 404 was not
+recognized by the file-format discovery code. The app factory now maps the
+known package errors to the app's error constructors, with a browser test
+covering empty-remote discovery and CAS/auth error identity. Set
+`HOLM_TEST_ORIGIN`,
+`HOLM_TEST_SESSION_A/B` (same member) and optional `HOLM_TEST_CHROMIUM`; never
+use real credentials. A v3/Surgical sync attempt did **not** converge; the
+Holm option now hides and overrides that setting and the adapter forces v2.
+This is NOT yet a restore, rotation, offline conflict, scale or durability test.
+The installed Holm binary is 0.321.0; the linked reference is 0.327.0.
+Re-run on the target version.
 
 To reproduce with a new local Holm instance, review/accept its exact current
 licence for that test DB, initialize in development mode on loopback, start
 with dev login enabled, deploy `./holm --spec-v1`, create two test users and
 exact-host-bound sessions with `holm test create-user` and
 `holm test create-session`, then call the app host. Do not use a production
-database or expose development login to the network. `holm/web/` is generated and ignored
-by Git; the first release tag would need a reviewed, committed build artifact.
-No real user data should be uploaded.
+database or expose development login to the network. No real user data
+should be uploaded.
 
-## Before calling this an adapter
+## Remaining work before production use
 
-1. The app-side file-sync adapter now detects an atomic snapshot-capable
-   provider and calls `uploadSnapshotPair` instead of a backup-first forced
-   pair. Its target-generation proxy guards the new write, and a 409 never
-   falls back to two writes; all existing providers keep their old behavior.
-   **Not yet exercised by an app-level Holm sync:** the provider is not
-   registered in the app factory, so the real first-sync workflow remains
-   unverified. Cover v2/v3 first sync, restore, rotation, concurrent clients
-   and unsynced edits with app E2E before enabling it. Null means create-only;
-   an explicit restore needs an observed primary revision and a clear 409
-   recovery path. In v3, state precedes ops: ensure a losing commit leaves
-   only safe orphan state and does not silently fill quota.
-2. Finish the account-switch workflow before exposing the provider. The client
-   now pins a member ID in its private config, and Holm rejects requests with
-   a mismatched session on every read/write. This **halts sync** instead of
-   reusing another member's cursor, but does not offer a safe switch/rebind UI.
-   The file adapter keys
-   persisted cursors/revisions by provider ID, and its target invalidation is
-   wired to config changes, not Holm sign-in changes. Design an explicit switch
-   with backup/export, target invalidation and unsynced-edit handling; do not
-   reset on a same-member reload. Add app-level tests for session changes during
-   an upload and for switching back to the original member.
-3. Wire the client provider into the app behind an **explicit Holm-only web
-   build/configuration** after resolving these safety gaps. The class in
-   `@sp/sync-providers/holm` uses same-origin browser `fetch`, maps HTTP 404/409
-   to the existing sync errors, checks encrypted transport shapes and refuses
-   unsafe primary force writes. It is not registered in the provider factory
-   or settings; running package tests does not test any full sync. Respect
-   `docs/sync-and-op-log/contributor-sync-model.md` and the file-sync contract.
-   Test format v2/v3, first sync, retries, conflict recovery and offline
-   multi-client updates. Missing-key setup and a cancelled password prompt
-   must refuse uploads; the server's ciphertext-shape check alone does not
-   enforce E2EE. Browser log-in is not automatically part of the app's own
-   provider setup UI.
-4. Design auth for Electron/Android/iOS. Holm browser sessions are domain-scoped;
-   this proof uses those sessions only and **cannot yet authenticate native clients**.
-   Never copy a browser session cookie into a different origin or embed admin keys.
-5. Establish strict client-side encryption (including migration from existing
-   providers), production payload size, backup/restore and quota requirements.
-   Default Holm Space storage is 100 MB; 512 KiB upload limit is only a spike.
-6. Confirm the generated SPA's CSP, static assets and service-worker scope
-   on the target Holm version, then ship the built assets with a release tag;
-   Holm does not build source code during deploy.
+1. **Recovery and conflicts:** first sync and a basic two-browser round trip work in
+   v2, but test competing first uploads, offline edits, restore points, password
+   rotation and 409 handling through the app UI. Holm's atomic snapshot pair
+   does not allow unconditional primary overwrite. Test the user-visible
+   recovery path rather than relaxing this rule to make a dialog succeed.
+2. **Split-file sync:** a v3/Surgical two-browser run failed to converge. Holm
+   now forces v2 even when an inherited setting requests v3. Diagnose the
+   state/ops ordering and test crash windows, retries and quota before enabling
+   v3. Existing v3 data must fail closed, not be silently replaced with v2.
+3. **Account changes:** `HolmFileSyncProvider` pins one member, so a changed
+   session is refused. There is no explicit account-switch/rebind workflow;
+   the file adapter's local cursor is keyed by provider ID. Design a safe
+   switch with an export, handling of unsynced edits and target invalidation,
+   and test a switch during an upload. Never auto-rebind on page reload.
+4. **Capacity and operations:** 512 KiB JSON requests and Holm's default
+   100 MB Space quota are only suitable for a prototype. Measure encrypted
+   full-state snapshots, backups, retention and node-level backup/restore.
+   The server checks ciphertext _shape_, not proof of encryption; the app's
+   mandatory-password setup and download-side key checks remain essential.
+5. **Platform and release:** browser sign-in is exact-host scoped. Native
+   Electron/Android/iOS authentication is unimplemented; do not transfer
+   browser cookies or embed node-admin keys. Re-test on the target Holm binary
+   (these runs used 0.321.0), validate a tagged install including reviewed
+   `web/` assets, and document known limitations before distributing it.
 
-Until these are completed this does **not** replace SuperSync/PostgreSQL/Caddy.
+Until these are complete this is an experimental web-only alternative, **not**
+a production replacement for SuperSync/PostgreSQL/Caddy.

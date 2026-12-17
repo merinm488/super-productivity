@@ -91,8 +91,8 @@
 
   <mat-dialog-actions align="end">
     @if (providerType === 'file-based') {
-      <!-- E2EE is optional here, so setup must be skippable (the modal is
-           disableClose, so this is the only non-encrypting way out). -->
+      <!-- Cancellation is available in both modes; only optional file providers
+           describe it as skipping encryption. The caller refuses a Holm save. -->
       <button
         class="e2e-setup-encrypt-skip"
         mat-button
@@ -100,7 +100,10 @@
         [disabled]="isLoading()"
         (click)="cancel()"
       >
-        {{ textKeys.SETUP_SKIP_ENCRYPTION_BTN | translate }}
+        {{
+          (mandatoryEncryption ? T.G.CANCEL : textKeys.SETUP_SKIP_ENCRYPTION_BTN)
+            | translate
+        }}
       </button>
     } @else {
       <button

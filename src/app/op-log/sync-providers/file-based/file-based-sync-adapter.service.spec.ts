@@ -538,6 +538,15 @@ describe('FileBasedSyncAdapterService', () => {
   });
 
   describe('createAdapter', () => {
+    it('fails closed to v2 for Holm even when an old config opted into v3', async () => {
+      splitSyncEnabled = true;
+      mockProvider.id = SyncProviderId.Holm;
+      const guarded = service['_withTargetGuard'](
+        mockProvider,
+        service['_targetGeneration'],
+      );
+      expect(await service['_shouldUseSplitSync'](guarded)).toBeFalse();
+    });
     it('should create an adapter that supports operation sync', () => {
       expect(adapter.supportsOperationSync).toBe(true);
     });

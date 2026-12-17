@@ -1475,6 +1475,14 @@
           "S_COMMIT_FOLDER_ERROR": "Could not save the selected sync folder. It may have been moved or deleted — please pick it again."
         },
         "PASSWORD_SET_INFO": "🔒 Encryption password is set.",
+        "HOLM": {
+          "L_PROVIDER": "Holm (experimental, browser only)",
+          "INFO_TEXT": "Sign in to this Holm app before setting up sync. Your data must be encrypted with a password before upload. Desktop and mobile apps are not supported yet.",
+          "BTN_SIGN_IN": "Sign in to Holm",
+          "SIGN_IN_REQUIRED": "Sign in to the Holm app with the account you want to sync, then try again.",
+          "ENCRYPTION_REQUIRED": "Set an encryption password to enable Holm sync. Nothing has been uploaded.",
+          "ENCRYPTION_SETUP_INTRO": "Set a password to encrypt your data before upload. Encryption is required for Holm sync. If you forget the password, the server cannot recover your data."
+        },
         "SUPER_SYNC": {
           "ACCESS_TOKEN_DESCRIPTION": "Use the same token on your other devices.",
           "BTN_CHANGE_PASSWORD": "Change Password",

@@ -39,6 +39,7 @@ import { isFileBasedProviderId } from '../../../op-log/sync/operation-sync.util'
 import { SyncLog } from '../../../core/log';
 import { SyncProviderManager } from '../../../op-log/sync-providers/provider-manager.service';
 import { isSyncTargetChanged } from '../../../op-log/sync-providers/sync-target-identity.util';
+import type { HolmFileSyncProvider } from '@sp/sync-providers/holm';
 
 import { GlobalConfigService } from '../../../features/config/global-config.service';
 import { isOnline } from '../../../util/is-online';
@@ -228,6 +229,8 @@ export class DialogSyncCfgComponent implements AfterViewInit {
     return this._actionBtn({
       text: T.F.SYNC.S.BTN_FORCE_OVERWRITE,
       btnType: 'warn',
+      hideExpression: (m, v, field) =>
+        field?.parent?.parent?.model?.syncProvider === SyncProviderId.Holm,
       onClick: () => this.forceOverwrite(),
     });
   }
@@ -713,6 +716,28 @@ export class DialogSyncCfgComponent implements AfterViewInit {
       }
     }
 
+    if (providerId === SyncProviderId.Holm && configToSave.isEnabled) {
+      selectedProvider ??= await this._providerManager.getProviderById(providerId);
+      const holmProvider = selectedProvider as HolmFileSyncProvider | undefined;
+      try {
+        if (!holmProvider) throw new Error('Holm provider unavailable');
+        const cfg = await holmProvider.privateCfg.load();
+        if (!cfg?.memberId) await holmProvider.bindCurrentMember();
+        if (!(await holmProvider.isReady())) throw new Error('Holm session changed');
+        // Do not inherit Surgical sync from another file provider. Holm's v3
+        // path remains disabled until it passes full multi-client testing.
+        configToSave.isUseSplitSyncFiles = false;
+      } catch {
+        // No sync config is committed while signed out or signed in as another
+        // member. A cached file cursor must never be reused for a new account.
+        this._snackService.open({
+          type: 'ERROR',
+          msg: T.F.SYNC.FORM.HOLM.SIGN_IN_REQUIRED,
+        });
+        return;
+      }
+    }
+
     // The Formly value can briefly retain the previous provider's root-level
     // encryption fields during a provider switch. The selected provider's
     // private config is the authority, so re-derive both fields at the save
@@ -749,11 +774,24 @@ export class DialogSyncCfgComponent implements AfterViewInit {
       isFileBasedProviderId(providerId) &&
       !configToSave.isEncryptionEnabled
     ) {
-      const encryptKey = await this._collectFileBasedSetupEncryptionKey();
+      const encryptKey = await this._collectFileBasedSetupEncryptionKey(
+        providerId === SyncProviderId.Holm,
+      );
       if (encryptKey) {
         configToSave.encryptKey = encryptKey;
         configToSave.isEncryptionEnabled = true;
       }
+    }
+
+    if (
+      providerId === SyncProviderId.Holm &&
+      (!configToSave.isEncryptionEnabled || !configToSave.encryptKey)
+    ) {
+      this._snackService.open({
+        type: 'ERROR',
+        msg: T.F.SYNC.FORM.HOLM.ENCRYPTION_REQUIRED,
+      });
+      return; // Cancelled setup or missing saved key: no plaintext first upload.
     }
 
     // Commit a pending Electron LocalFile folder pick (#9075) directly before
@@ -850,7 +888,9 @@ export class DialogSyncCfgComponent implements AfterViewInit {
    * if the user skipped. Performs no side effect — the caller persists the key
    * as part of the sync config so the normal first sync encrypts from op #1.
    */
-  private async _collectFileBasedSetupEncryptionKey(): Promise<string | null> {
+  private async _collectFileBasedSetupEncryptionKey(
+    mandatoryEncryption = false,
+  ): Promise<string | null> {
     const { DialogEnableEncryptionComponent } =
       await import('../dialog-enable-encryption/dialog-enable-encryption.component');
     const dialogRef = this._matDialog.open(DialogEnableEncryptionComponent, {
@@ -861,6 +901,7 @@ export class DialogSyncCfgComponent implements AfterViewInit {
         providerType: 'file-based',
         initialSetup: true,
         collectPasswordOnly: true,
+        mandatoryEncryption,
       },
     });
     const result = await firstValueFrom(dialogRef.afterClosed());

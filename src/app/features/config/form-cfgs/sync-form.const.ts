@@ -2,6 +2,7 @@
 import { T } from '../../../t.const';
 import { ConfigFormSection, SyncConfig } from '../global-config.model';
 import { SyncProviderId } from '../../../op-log/sync-providers/provider.const';
+import { IS_HOLM_WEB_BUILD } from '../../../op-log/sync-providers/holm/holm-build.const';
 import { IS_ANDROID_WEB_VIEW } from '../../../util/is-android-web-view';
 import { IS_ELECTRON } from '../../../app.constants';
 import {
@@ -200,6 +201,9 @@ export const SYNC_FORM: ConfigFormSection<SyncConfig> = {
         required: true,
         options: [
           { label: 'SuperSync (Beta)', value: SyncProviderId.SuperSync },
+          ...(IS_HOLM_WEB_BUILD && !IS_ELECTRON && !IS_NATIVE_PLATFORM
+            ? [{ label: T.F.SYNC.FORM.HOLM.L_PROVIDER, value: SyncProviderId.Holm }]
+            : []),
           { label: SyncProviderId.Dropbox, value: SyncProviderId.Dropbox },
           { label: 'Nextcloud', value: SyncProviderId.Nextcloud },
           ...(IS_ONEDRIVE_SUPPORTED
@@ -297,6 +301,25 @@ export const SYNC_FORM: ConfigFormSection<SyncConfig> = {
           expressions: {
             'props.required': (field: FormlyFieldConfig) =>
               isSyncProvider(field, 2, SyncProviderId.LocalFile),
+          },
+        },
+      ],
+    },
+
+    // The browser-only Holm option appears only in a purpose-built Holm bundle.
+    {
+      hideExpression: (m, v, field) => isNotSyncProvider(field, 1, SyncProviderId.Holm),
+      fieldGroup: [
+        {
+          type: 'tpl',
+          templateOptions: { tag: 'p', text: T.F.SYNC.FORM.HOLM.INFO_TEXT },
+        },
+        {
+          type: 'btn',
+          templateOptions: {
+            text: T.F.SYNC.FORM.HOLM.BTN_SIGN_IN,
+            btnStyle: 'stroked',
+            onClick: () => window.location.assign('/auth/login?redirect=/'),
           },
         },
       ],
@@ -532,7 +555,8 @@ export const SYNC_FORM: ConfigFormSection<SyncConfig> = {
         // Hide disable encryption for SuperSync — encryption is mandatory
         {
           hideExpression: (m: any, v: any, field?: FormlyFieldConfig) =>
-            isSyncProvider(field, 2, SyncProviderId.SuperSync),
+            isSyncProvider(field, 2, SyncProviderId.SuperSync) ||
+            isSyncProvider(field, 2, SyncProviderId.Holm),
           type: 'btn',
           className: 'e2e-disable-encryption-btn',
           templateOptions: {
@@ -599,13 +623,13 @@ export const SYNC_FORM: ConfigFormSection<SyncConfig> = {
           },
         },
         {
-          // SPAP-11: opt-in split-file ("Surgical") sync. Only relevant for
-          // file-based providers (Dropbox, WebDAV, LocalFile, Nextcloud, OneDrive).
+          // SPAP-11: opt-in split-file sync; Holm currently supports v2 only.
           key: 'isUseSplitSyncFiles',
           type: 'checkbox',
           hideExpression: (m, v, field) =>
             isSyncProvider(field, 2, null) ||
-            isSyncProvider(field, 2, SyncProviderId.SuperSync),
+            isSyncProvider(field, 2, SyncProviderId.SuperSync) ||
+            isSyncProvider(field, 2, SyncProviderId.Holm),
           templateOptions: {
             label: T.F.SYNC.FORM.L_USE_SPLIT_SYNC_FILES,
           },

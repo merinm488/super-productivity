@@ -61,7 +61,9 @@ const validPath = (path) =>
   !path.endsWith('/') &&
   path
     .split('/')
-    .every((segment) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(segment) && segment !== '..');
+    .every(
+      (segment) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(segment) && segment !== '..',
+    );
 
 export default {
   async fetch(request, env) {

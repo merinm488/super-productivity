@@ -2,6 +2,8 @@ import { SyncProviderId } from './provider.const';
 import { SyncProviderBase } from './provider.interface';
 import { DROPBOX_APP_KEY } from '../../imex/sync/dropbox/dropbox.const';
 import { IS_ELECTRON } from '../../app.constants';
+import { IS_NATIVE_PLATFORM } from '../../util/is-native-platform';
+import { IS_HOLM_WEB_BUILD } from './holm/holm-build.const';
 import { IS_ANDROID_WEB_VIEW } from '../../util/is-android-web-view';
 import { IS_ONEDRIVE_SUPPORTED } from '../../imex/sync/onedrive-auth-mode.const';
 import { environment } from '../../../environments/environment';
@@ -64,6 +66,11 @@ const _createProviders = async (): Promise<SyncProviderBase<SyncProviderId>[]> =
         devPath: extraPath,
       }) as SyncProviderBase<SyncProviderId>,
     );
+  }
+
+  if (IS_HOLM_WEB_BUILD && !IS_ELECTRON && !IS_NATIVE_PLATFORM) {
+    const { createHolmProvider } = await import('./holm/holm');
+    providers.push(createHolmProvider() as SyncProviderBase<SyncProviderId>);
   }
 
   if (IS_ELECTRON) {

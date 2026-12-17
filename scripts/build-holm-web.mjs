@@ -1,5 +1,5 @@
-// Produce the static Holm deployment folder from the project's existing web build.
-// This does NOT turn on the experimental Holm sync provider.
+// Produce the opt-in Holm web build. The default npm/Docker builds stay unchanged.
+// This experimental build exposes the Holm provider ONLY in a browser on this host.
 import { spawnSync } from 'node:child_process';
 import { cp, lstat, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -9,10 +9,14 @@ const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const source = join(root, 'dist/browser');
 const destination = join(root, 'holm/web');
 
-const result = spawnSync('npm', ['run', 'buildFrontend:prodWeb'], {
-  cwd: root,
-  stdio: 'inherit',
-});
+const result = spawnSync(
+  'npm',
+  ['run', 'buildFrontend:prodWeb', '--', '--define', 'HOLM_WEB_BUILD=true'],
+  {
+    cwd: root,
+    stdio: 'inherit',
+  },
+);
 if (result.status !== 0) process.exit(result.status || 1);
 
 // Holm's v1 deployment limits (do not spend time copying an invalid build).

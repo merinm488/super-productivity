@@ -107,6 +107,7 @@ test('session probe is member-scoped and fails closed when signed out', async ()
 test('create, conditional update, tombstone, and recreate preserve monotonic revisions', async () => {
   const { call } = fixture();
   assert.equal((await call('GET')).status, 404);
+  assert.equal((await call('HEAD', '__meta_')).status, 404);
   const first = ciphertext('encrypted-1');
   const second = ciphertext('encrypted-2');
   const third = ciphertext('encrypted-3');

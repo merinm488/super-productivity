@@ -10,6 +10,16 @@ import { SyncProviderId } from '../../../op-log/sync-providers/provider.const';
 import { FormlyBtnComponent } from '../../../ui/formly-button/formly-btn.component';
 import { Log } from '../../../core/log';
 
+describe('Holm opt-in build isolation', () => {
+  it('does not expose Holm in the standard build provider dropdown', () => {
+    const select = (SYNC_FORM.items as FormlyFieldConfig[]).find(
+      (field) => field.key === 'syncProvider',
+    );
+    const options = select?.templateOptions?.options as { value: SyncProviderId }[];
+    expect(options.some((option) => option.value === SyncProviderId.Holm)).toBeFalse();
+  });
+});
+
 @Component({
   selector: 'saf-pick-host',
   standalone: true,

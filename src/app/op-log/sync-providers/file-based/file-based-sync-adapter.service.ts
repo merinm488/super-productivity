@@ -1547,6 +1547,8 @@ export class FileBasedSyncAdapterService {
 
   /** Explicit false preserves saved v2 settings; only an absent option auto-selects. */
   private async _shouldUseSplitSync(provider: GuardedFileSyncProvider): Promise<boolean> {
+    // Holm's split-file path has not passed two-client convergence testing.
+    if (provider.id === SyncProviderId.Holm) return false;
     const setting = this._injector
       .get(GlobalConfigService, null)
       ?.sync()?.isUseSplitSyncFiles;
@@ -2999,9 +3001,7 @@ export class FileBasedSyncAdapterService {
   }
 
   /**
-   * Generic snapshot replacement is backup-first: stale rotated-key backups
-   * must not survive a force primary write, and backup failure must abort it.
-   * Atomic providers commit both under CAS; 409 never falls back, null creates only.
+   * Generic writes stay backup-first; Holm CASes both (409 never falls back).
    */
   private async _forceUploadWithBakFirst(
     provider: GuardedFileSyncProvider,

@@ -22,6 +22,8 @@ export interface HolmDeps {
   /** Must use the browser's current same-origin fetch, never an external API URL. */
   webFetch: WebFetchFactory;
   credentialStore: SyncCredentialStorePort<typeof PROVIDER_ID_HOLM, HolmPrivateCfg>;
+  /** App-side bridge for error class identity across separately bundled entry points. */
+  mapError?: (error: Error) => Error;
 }
 
 const FILE_ENDPOINT = '/api/holm-sync/file';
@@ -84,10 +86,12 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     const body: unknown = await response.json();
     const id = (body as { memberId?: unknown } | null)?.memberId;
     if (typeof id !== 'string' || !id)
-      throw new InvalidDataSPError('Holm session has no member ID');
+      this._throw(new InvalidDataSPError('Holm session has no member ID'));
     const cfg = await this.privateCfg.load();
     if (cfg?.memberId && cfg.memberId !== id) {
-      throw new AuthFailSPError('Holm account changed; use a deliberate new sync target');
+      this._throw(
+        new AuthFailSPError('Holm account changed; use a deliberate new sync target'),
+      );
     }
     await this.privateCfg.setComplete({ ...cfg, memberId: id });
     return id;
@@ -96,7 +100,7 @@ export class HolmFileSyncProvider implements FileSyncProvider<
   async setPrivateCfg(cfg: HolmPrivateCfg): Promise<void> {
     const current = await this.privateCfg.load();
     if (!cfg.memberId || (current?.memberId && current.memberId !== cfg.memberId)) {
-      throw new AuthFailSPError('Holm target identity must be bound explicitly');
+      this._throw(new AuthFailSPError('Holm target identity must be bound explicitly'));
     }
     await this.privateCfg.setComplete(cfg);
   }
@@ -108,7 +112,7 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     const response = await this._request(this._fileUrl(targetPath), { method: 'HEAD' });
     await this._assertOk(response);
     const rev = response.headers.get('X-Sync-Revision');
-    if (!isRevision(rev)) throw new InvalidDataSPError('Holm revision is missing');
+    if (!isRevision(rev)) this._throw(new InvalidDataSPError('Holm revision is missing'));
     return { rev };
   }
 
@@ -118,7 +122,7 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     const body: unknown = await response.json();
     const data = body as { rev?: unknown; dataStr?: unknown } | null;
     if (!data || !isRevision(data.rev) || !isEncryptedFile(data.dataStr)) {
-      throw new InvalidDataSPError('Holm sync file has an invalid envelope');
+      this._throw(new InvalidDataSPError('Holm sync file has an invalid envelope'));
     }
     return { rev: data.rev, dataStr: data.dataStr };
   }
@@ -130,12 +134,14 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     isForceOverwrite = false,
   ): Promise<{ rev: string }> {
     if (!isEncryptedFile(dataStr))
-      throw new InvalidDataSPError('Holm requires an encrypted sync file');
+      this._throw(new InvalidDataSPError('Holm requires an encrypted sync file'));
     if (revToMatch !== null && !isRevision(revToMatch)) {
-      throw new InvalidDataSPError('Holm requires a valid revision');
+      this._throw(new InvalidDataSPError('Holm requires a valid revision'));
     }
     if (isForceOverwrite && !forceSafePath(targetPath)) {
-      throw new InvalidDataSPError('Holm primary sync files cannot be force overwritten');
+      this._throw(
+        new InvalidDataSPError('Holm primary sync files cannot be force overwritten'),
+      );
     }
     const response = await this._request(this._fileUrl(targetPath), {
       method: 'PUT',
@@ -146,7 +152,7 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     const body: unknown = await response.json();
     const rev = (body as { rev?: unknown } | null)?.rev;
     if (!isRevision(rev))
-      throw new InvalidDataSPError('Holm upload response has no revision');
+      this._throw(new InvalidDataSPError('Holm upload response has no revision'));
     return { rev };
   }
 
@@ -161,11 +167,11 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     revToMatch: string | null,
   ): Promise<{ rev: string }> {
     if (primaryPath !== 'sync-data.json' && primaryPath !== 'sync-ops.json') {
-      throw new InvalidDataSPError('Invalid Holm primary snapshot path');
+      this._throw(new InvalidDataSPError('Invalid Holm primary snapshot path'));
     }
     if (!isEncryptedFile(dataStr) || (revToMatch !== null && !isRevision(revToMatch))) {
-      throw new InvalidDataSPError(
-        'Holm requires an encrypted snapshot and valid revision',
+      this._throw(
+        new InvalidDataSPError('Holm requires an encrypted snapshot and valid revision'),
       );
     }
     const response = await this._request('/api/holm-sync/snapshot', {
@@ -177,7 +183,7 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     const body: unknown = await response.json();
     const rev = (body as { rev?: unknown } | null)?.rev;
     if (!isRevision(rev))
-      throw new InvalidDataSPError('Holm snapshot response has no revision');
+      this._throw(new InvalidDataSPError('Holm snapshot response has no revision'));
     return { rev };
   }
 
@@ -199,10 +205,10 @@ export class HolmFileSyncProvider implements FileSyncProvider<
       !path
         .split('/')
         .every(
-          (segment) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(segment) && segment !== '..',
+          (segment) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(segment) && segment !== '..',
         )
     ) {
-      throw new InvalidDataSPError('Invalid Holm sync file path');
+      this._throw(new InvalidDataSPError('Invalid Holm sync file path'));
     }
     return `${FILE_ENDPOINT}?path=${encodeURIComponent(path)}`;
   }
@@ -217,7 +223,8 @@ export class HolmFileSyncProvider implements FileSyncProvider<
 
   private async _request(path: string, init: RequestInit): Promise<Response> {
     const cfg = await this.privateCfg.load();
-    if (!cfg?.memberId) throw new AuthFailSPError('Holm sync account is not bound');
+    if (!cfg?.memberId)
+      this._throw(new AuthFailSPError('Holm sync account is not bound'));
     const headers = new Headers(init.headers);
     headers.set('X-SP-Sync-Member', cfg.memberId);
     return this._deps.webFetch()(path, {
@@ -228,13 +235,19 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     });
   }
 
+  private _throw(error: Error): never {
+    throw this._deps.mapError?.(error) ?? error;
+  }
+
   private async _assertOk(response: Response): Promise<void> {
     if (response.ok) return;
-    if (response.status === 404) throw new RemoteFileNotFoundAPIError();
-    if (response.status === 409) throw new UploadRevToMatchMismatchAPIError();
-    if (response.status === 401 || response.status === 403) throw new AuthFailSPError();
-    if (response.status === 429) throw new TooManyRequestsAPIError({ status: 429 });
+    if (response.status === 404) this._throw(new RemoteFileNotFoundAPIError());
+    if (response.status === 409) this._throw(new UploadRevToMatchMismatchAPIError());
+    if (response.status === 401 || response.status === 403)
+      this._throw(new AuthFailSPError());
+    if (response.status === 429)
+      this._throw(new TooManyRequestsAPIError({ status: 429 }));
     // Do not read/log body: server replies and file paths may contain user data.
-    throw new HttpNotOkAPIError(response);
+    this._throw(new HttpNotOkAPIError(response));
   }
 }

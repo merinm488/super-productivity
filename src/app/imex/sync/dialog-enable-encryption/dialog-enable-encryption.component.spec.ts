@@ -15,6 +15,7 @@ import { SyncProviderManager } from '../../../op-log/sync-providers/provider-man
 import { SyncWrapperService } from '../sync-wrapper.service';
 import { GlobalConfigService } from '../../../features/config/global-config.service';
 import { SyncProviderId } from '../../../op-log/sync-providers/provider.const';
+import { T } from '../../../t.const';
 
 describe('DialogEnableEncryptionComponent', () => {
   let component: DialogEnableEncryptionComponent;
@@ -415,6 +416,21 @@ describe('DialogEnableEncryptionComponent', () => {
 
       expect(component.cancel).toHaveBeenCalledTimes(1);
       expect(component.disableSuperSync).not.toHaveBeenCalled();
+      expect(mockDialogRef.close).toHaveBeenCalledWith({ success: false });
+    });
+
+    it('Holm setup makes cancellation explicit instead of implying encryption is optional', () => {
+      createComponent({
+        initialSetup: true,
+        providerType: 'file-based',
+        collectPasswordOnly: true,
+        mandatoryEncryption: true,
+      });
+      expect(component.textKeys.ENCRYPTION_SETUP_INTRO).toBe(
+        T.F.SYNC.FORM.HOLM.ENCRYPTION_SETUP_INTRO,
+      );
+      expect(secondaryButton().textContent).toContain(T.G.CANCEL);
+      secondaryButton().click();
       expect(mockDialogRef.close).toHaveBeenCalledWith({ success: false });
     });
 

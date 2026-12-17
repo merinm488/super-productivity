@@ -1,0 +1,181 @@
+// Opt-in REAL Super Productivity app-sync smoke test (v2 file format).
+// Run only against a fresh, disposable loopback Holm node with the Holm web build
+// deployed and two exact-host sessions for the SAME test member.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+
+const origin = process.env.HOLM_TEST_ORIGIN;
+const sessions = [process.env.HOLM_TEST_SESSION_A, process.env.HOLM_TEST_SESSION_B];
+if (!origin || sessions.some((session) => !session)) {
+  throw new Error(
+    'Set HOLM_TEST_ORIGIN and HOLM_TEST_SESSION_A/B for a fresh disposable node',
+  );
+}
+const url = new URL(origin);
+if (url.protocol !== 'http:' || !url.hostname.endsWith('.holm.localhost')) {
+  throw new Error('This test requires a local HTTP .holm.localhost app host');
+}
+const password = 'disposable-app-sync-test-only-123456';
+const browser = await chromium.launch({
+  executablePath: process.env.HOLM_TEST_CHROMIUM || undefined,
+  args: ['--no-proxy-server', `--host-resolver-rules=MAP ${url.hostname} 127.0.0.1`],
+});
+
+async function newClient(session) {
+  const context = await browser.newContext();
+  await context.addCookies([
+    {
+      name: 'holm_session',
+      value: session,
+      domain: url.hostname,
+      path: '/',
+      sameSite: 'Lax',
+    },
+  ]);
+  const page = await context.newPage();
+  const syncResponses = [];
+  page.on('response', (response) => {
+    if (response.url().includes('/api/holm-sync/')) {
+      syncResponses.push(
+        `${response.request().method()} ${response.url().split('/api/')[1].split('?')[0]} ${response.status()}`,
+      );
+    }
+  });
+  assert.equal(
+    (await page.goto(origin, { waitUntil: 'domcontentloaded' }))?.status(),
+    200,
+  );
+  await page.locator('button.sync-btn').waitFor({ state: 'visible', timeout: 30000 });
+  return { context, page, syncResponses };
+}
+
+async function addTask(page, title) {
+  const input = page.locator('add-task-bar.global .main-input');
+  if (!(await input.isVisible().catch(() => false)))
+    await page.locator('.tour-addBtn').click();
+  await input.waitFor({ state: 'visible' });
+  await input.fill(title);
+  await page.locator('.e2e-add-task-submit').click();
+  await page
+    .getByText(title, { exact: true })
+    .first()
+    .waitFor({ state: 'visible', timeout: 20000 });
+  const backdrop = page.locator('.backdrop').last();
+  if (await backdrop.isVisible().catch(() => false)) {
+    await backdrop.click({ force: true });
+    await backdrop.waitFor({ state: 'hidden', timeout: 5000 });
+  }
+}
+
+async function setupHolm(page, expectedMethod) {
+  await page.locator('button.sync-btn').first().click();
+  await page.getByRole('button', { name: /Use WebDAV, Dropbox or a folder/i }).click();
+  await page.locator('formly-field-mat-select mat-select').first().click();
+  await page.getByRole('option', { name: /Holm \(experimental/i }).click();
+  await page.getByText('Advanced Config', { exact: true }).first().click();
+  assert.equal(await page.getByRole('checkbox', { name: /Surgical sync/i }).count(), 0);
+  await page.getByRole('button', { name: /Save & Enable Sync/i }).click();
+  const encryption = page.locator('mat-dialog-container').last();
+  await encryption.locator('.e2e-setup-encrypt-password').fill(password);
+  await encryption.locator('.e2e-setup-encrypt-confirm-password').fill(password);
+  const witnessed = page.waitForResponse(
+    (r) =>
+      r.url().includes('/api/holm-sync/file?') &&
+      r.request().method() === expectedMethod &&
+      r.status() === 200,
+    { timeout: 60000 },
+  );
+  await encryption.getByRole('button', { name: /Encrypt & Continue/i }).click();
+  await witnessed;
+  await page
+    .locator('mat-dialog-container')
+    .first()
+    .waitFor({ state: 'hidden', timeout: 15000 });
+}
+
+let clients = [];
+try {
+  const [a, b] = await Promise.all(sessions.map(newClient));
+  clients = [a, b];
+  const taskA = 'Holm seeded browser A task';
+  const taskB = 'Holm follow-up browser B task';
+  await addTask(a.page, taskA);
+  await setupHolm(a.page, 'PUT');
+  const encryptedAtRest = await a.page.evaluate(async (taskTitle) => {
+    const memberId = (await (await fetch('/api/holm-sync/session')).json()).memberId;
+    const response = await fetch('/api/holm-sync/file?path=sync-data.json', {
+      headers: { 'X-SP-Sync-Member': memberId },
+    });
+    const { dataStr } = await response.json();
+    return {
+      status: response.status,
+      encrypted: /^pf_C?E\d+__/.test(dataStr),
+      containsTitle: dataStr.includes(taskTitle),
+    };
+  }, taskA);
+  assert.deepEqual(encryptedAtRest, {
+    status: 200,
+    encrypted: true,
+    containsTitle: false,
+  });
+  await setupHolm(b.page, 'GET');
+  await b.page
+    .getByText(taskA, { exact: true })
+    .first()
+    .waitFor({ state: 'visible', timeout: 20000 });
+  const uploaded = b.page.waitForResponse(
+    (r) =>
+      r.url().includes('/api/holm-sync/file?') &&
+      r.request().method() === 'PUT' &&
+      r.status() === 200,
+    { timeout: 60000 },
+  );
+  void uploaded.catch(() => {}); // preserve the original action failure if it throws first
+  await addTask(b.page, taskB);
+  await b.page.locator('button.sync-btn').first().click({ noWaitAfter: true });
+  await uploaded;
+  const downloaded = a.page.waitForResponse(
+    (r) =>
+      r.url().includes('/api/holm-sync/file?') &&
+      r.request().method() === 'GET' &&
+      r.status() === 200,
+    { timeout: 60000 },
+  );
+  await a.page.locator('button.sync-btn').first().click();
+  await downloaded;
+  await a.page
+    .getByText(taskB, { exact: true })
+    .first()
+    .waitFor({ state: 'visible', timeout: 20000 });
+  await a.page.reload();
+  await a.page
+    .getByText(taskA, { exact: true })
+    .first()
+    .waitFor({ state: 'visible', timeout: 20000 });
+  await a.page
+    .getByText(taskB, { exact: true })
+    .first()
+    .waitFor({ state: 'visible', timeout: 20000 });
+  console.log('Real app v2 sync: encrypted upload, A → B, B → A and A reload PASS');
+  await Promise.all([a.context.close(), b.context.close()]);
+} catch (error) {
+  console.error(
+    'App-sync step failed:',
+    error instanceof Error ? error.message : String(error),
+  );
+  for (const client of clients) {
+    console.error('Holm API response statuses:', client.syncResponses.slice(-35));
+    console.error(
+      'Open dialogs:',
+      (
+        await client.page
+          .locator('mat-dialog-container')
+          .allInnerTexts()
+          .catch(() => [])
+      ).map((text) => text.slice(0, 180)),
+    );
+  }
+  throw error;
+} finally {
+  await browser.close();
+}

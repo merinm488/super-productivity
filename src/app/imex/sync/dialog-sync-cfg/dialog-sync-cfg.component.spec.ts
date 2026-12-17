@@ -611,6 +611,85 @@ describe('DialogSyncCfgComponent', () => {
     });
   });
 
+  describe('save() — Holm browser setup (opt-in build)', () => {
+    let privateCfg: {
+      memberId?: string;
+      encryptKey?: string;
+      isEncryptionEnabled?: boolean;
+    } | null;
+    let bindCurrentMember: jasmine.Spy;
+
+    beforeEach(() => {
+      privateCfg = null;
+      bindCurrentMember = jasmine
+        .createSpy('bindCurrentMember')
+        .and.callFake(async () => {
+          privateCfg = { ...privateCfg, memberId: 'member-a' };
+          return 'member-a';
+        });
+      mockProviderManager.getProviderById.and.resolveTo({
+        id: SyncProviderId.Holm,
+        privateCfg: {
+          load: jasmine.createSpy('load').and.callFake(async () => privateCfg),
+        },
+        bindCurrentMember,
+        isReady: jasmine
+          .createSpy('isReady')
+          .and.callFake(async () => privateCfg?.memberId === 'member-a'),
+      } as any);
+      mockSyncWrapperService.configuredAuthForSyncProviderIfNecessary.and.resolveTo({
+        wasConfigured: false,
+      });
+      (component as any)._tmpUpdatedCfg = {
+        ...baseSyncConfig,
+        syncProvider: SyncProviderId.Holm,
+        isEnabled: true,
+        isUseSplitSyncFiles: true, // inherited: Holm must select v2
+        _isInitialSetup: true,
+      };
+    });
+
+    it('binds the signed-in member and saves encryption before the first sync', async () => {
+      mockMatDialog.open.and.returnValue({
+        afterClosed: () => of({ success: true, password: 'test-password' }),
+      } as any);
+      await component.save();
+      expect(bindCurrentMember).toHaveBeenCalledTimes(1);
+      const cfg = mockSyncConfigService.updateSettingsFromForm.calls.mostRecent().args[0];
+      expect(cfg.syncProvider).toBe(SyncProviderId.Holm);
+      expect(cfg.encryptKey).toBe('test-password');
+      expect(cfg.isEncryptionEnabled).toBeTrue();
+      expect(cfg.isUseSplitSyncFiles).toBeFalse();
+      expect(mockSyncWrapperService.sync).toHaveBeenCalledOnceWith(true);
+    });
+
+    it('does not enable Holm if the user skips the encryption password', async () => {
+      mockMatDialog.open.and.returnValue({ afterClosed: () => of(undefined) } as any);
+      await component.save();
+      expect(mockSyncConfigService.updateSettingsFromForm).not.toHaveBeenCalled();
+      expect(mockSyncWrapperService.sync).not.toHaveBeenCalled();
+      expect(mockSnackService.open).toHaveBeenCalledWith({
+        type: 'ERROR',
+        msg: T.F.SYNC.FORM.HOLM.ENCRYPTION_REQUIRED,
+      });
+    });
+
+    it('refuses a different member without rebinding or saving old cursor', async () => {
+      privateCfg = {
+        memberId: 'other-member',
+        encryptKey: 'old-key',
+        isEncryptionEnabled: true,
+      };
+      await component.save();
+      expect(bindCurrentMember).not.toHaveBeenCalled();
+      expect(mockSyncConfigService.updateSettingsFromForm).not.toHaveBeenCalled();
+      expect(mockSnackService.open).toHaveBeenCalledWith({
+        type: 'ERROR',
+        msg: T.F.SYNC.FORM.HOLM.SIGN_IN_REQUIRED,
+      });
+    });
+  });
+
   describe('save() — provider without auth requirement', () => {
     it('should close dialog and save config for WebDAV (no getAuthHelper)', async () => {
       const webdavProvider = {

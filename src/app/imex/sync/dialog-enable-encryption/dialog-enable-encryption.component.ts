@@ -37,6 +37,8 @@ export interface EnableEncryptionDialogData {
    * plaintext-upload race. See `DialogSyncCfgComponent.save()`.
    */
   collectPasswordOnly?: boolean;
+  /** Holm setup: never imply that skipping encryption can enable sync. */
+  mandatoryEncryption?: boolean;
 }
 
 export interface EnableEncryptionResult {
@@ -89,10 +91,16 @@ export class DialogEnableEncryptionComponent {
   showPassword = signal(false);
   initialSetup: boolean = this._data?.initialSetup || false;
   collectPasswordOnly: boolean = this._data?.collectPasswordOnly || false;
+  mandatoryEncryption: boolean = this._data?.mandatoryEncryption || false;
   providerType: 'supersync' | 'file-based' = this._data?.providerType || 'supersync';
   textKeys: Record<string, string> =
     this.providerType === 'file-based'
-      ? T.F.SYNC.FORM.FILE_BASED
+      ? {
+          ...T.F.SYNC.FORM.FILE_BASED,
+          ...(this.mandatoryEncryption
+            ? { ENCRYPTION_SETUP_INTRO: T.F.SYNC.FORM.HOLM.ENCRYPTION_SETUP_INTRO }
+            : {}),
+        }
       : T.F.SYNC.FORM.SUPER_SYNC;
 
   // Password fields for the dialog

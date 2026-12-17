@@ -30,6 +30,7 @@ const PROP_MAP_TO_FORM: Record<SyncProviderId, keyof SyncConfig | null> = {
   [SyncProviderId.LocalFile]: 'localFileSync',
   [SyncProviderId.WebDAV]: 'webDav',
   [SyncProviderId.SuperSync]: 'superSync',
+  [SyncProviderId.Holm]: null,
   [SyncProviderId.Nextcloud]: 'nextcloud',
   [SyncProviderId.OneDrive]: 'oneDrive',
   [SyncProviderId.Dropbox]: null,
@@ -113,6 +114,10 @@ const PROVIDER_FIELD_DEFAULTS: Record<
   },
   [SyncProviderId.Dropbox]: {
     encryptKey: '',
+  },
+  [SyncProviderId.Holm]: {
+    encryptKey: '',
+    isEncryptionEnabled: false,
   },
   [SyncProviderId.OneDrive]: {
     useCustomApp: !HAS_OFFICIAL_ONEDRIVE_CLIENT_ID,

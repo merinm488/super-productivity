@@ -14,6 +14,7 @@ const FILE_BASED_PROVIDER_IDS: Set<SyncProviderId> = new Set([
   SyncProviderId.OneDrive,
   SyncProviderId.LocalFile,
   SyncProviderId.Nextcloud,
+  SyncProviderId.Holm,
 ]);
 
 const OPERATION_SYNC_PROVIDER_MODES: Set<OperationSyncProviderMode> = new Set([
