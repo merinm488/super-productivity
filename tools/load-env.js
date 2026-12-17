@@ -23,6 +23,7 @@ if (ensureOnly) {
 }
 
 const dotenv = require('dotenv');
+const ignoreLocalEnv = process.env.SP_BUILD_WITHOUT_LOCAL_ENV === '1';
 
 // Define keys that should always be included in types for backwards compatibility
 // These are checked with getEnv() which requires strict typing
@@ -47,18 +48,20 @@ const ALL_KEYS = [...REQUIRED_ENV_KEYS, ...OPTIONAL_ENV_KEYS];
 
 // Start with system environment variables
 const env = {};
-ALL_KEYS.forEach((key) => {
-  if (process.env[key]) {
-    env[key] = process.env[key];
-  }
-});
+if (!ignoreLocalEnv) {
+  ALL_KEYS.forEach((key) => {
+    if (process.env[key]) {
+      env[key] = process.env[key];
+    }
+  });
 
-// Load and override with .env file values if they exist
-const envPath = path.join(process.cwd(), '.env');
-const envConfig = dotenv.config({ path: envPath });
-if (envConfig.parsed) {
-  // Add all values from .env file, not just the predefined keys
-  Object.assign(env, envConfig.parsed);
+  // Load and override with .env file values if they exist
+  const envPath = path.join(process.cwd(), '.env');
+  const envConfig = dotenv.config({ path: envPath });
+  if (envConfig.parsed) {
+    // Add all values from .env file, not just the predefined keys
+    Object.assign(env, envConfig.parsed);
+  }
 }
 
 // Log what we found

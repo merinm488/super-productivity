@@ -81,7 +81,7 @@ The opt-in web build puts Holm in the provider dropdown. A regular
 `npm run buildFrontend:prodWeb` build did not show Holm in the default
 settings (unit-tested); the alternate build is selected solely by the
 `HOLM_WEB_BUILD=true` Angular compile-time define. `holm/web/` is generated
-locally and ignored by Git; a release tag needs reviewed, committed assets.
+locally and ignored by Git. A source tag alone is not a deployable app.
 
 The production web build was copied to `holm/web/`
 (809 files, ~23 MB after source maps are excluded), validated and deployed to
@@ -170,6 +170,38 @@ exact-host-bound sessions with `holm test create-user` and
 `holm test create-session`, then call the app host. Do not use a production
 database or expose development login to the network. No real user data
 should be uploaded.
+
+## Package a candidate for testing
+
+From a clean committed checkout with `npm ci` completed (including lifecycle
+scripts), run `node scripts/build-holm-web.mjs --package`. This needs the Holm
+CLI and `tar`. It builds the web app without reading `.env` or embedding the
+local environment values used by ordinary builds. It stages only the runtime
+manifest, API, and built web app with license notices, then checks v1 ingestion.
+The command prints a commit-named directory under `.tmp/` containing
+`holm-app.tar.gz` and `holm-app.tar.gz.sha256`. It does not deploy, tag, or publish.
+
+Unpack in a new directory and validate before deploying. Run the deployment
+only with `HOLM_DB_PATH` set to a running **disposable loopback** node's test
+database, never the default database. Use synthetic tasks and the exact-host
+test sessions described above.
+
+```sh
+# Run from the candidate directory printed by the build.
+shasum -a 256 -c holm-app.tar.gz.sha256
+mkdir extracted
+tar -xzf holm-app.tar.gz -C extracted
+holm app validate ./extracted/holm --spec-v1
+HOLM_DB_PATH=/absolute/path/to/disposable/data.db \
+  holm app deploy ./extracted/holm --spec-v1 --host sp-adapter.holm.localhost
+```
+
+The checksum checks the downloaded archive's bytes against the supplied
+checksum file; it is not a signature or an acceptance-test result. Keep the
+archive and checksum together and record the source revision and Holm version
+when reporting test results. Review the archive before attaching it to a fork
+release; if a tag's checkout itself must be deployable, it needs separately
+reviewed web assets. Neither release path is automatic.
 
 ## Remaining work before production use
 
