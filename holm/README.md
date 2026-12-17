@@ -136,11 +136,18 @@ recovery, not same-task semantic conflicts. `holm/tests/app-first-upload.e2e.mjs
 races two **different pre-existing local task sets** against an empty Holm store.
 One first upload was accepted (200), the other refused (409). On retry the
 loser retained its own task and the winner's encrypted primary remained
-unchanged, but Super Productivity opened its existing **binary conflict**
-dialog: the two independent histories could not be auto-merged. Do not choose
-Keep local or Keep remote without exporting BOTH devices; either can discard
-one side's work. This scenario is fail-closed, **not converged**. A v3/Surgical
-sync attempt did **not** converge; the Holm option now hides
+unchanged, but Super Productivity opened its existing **binary conflict**.
+The Holm-only first-conflict view now removes Keep local/Keep remote (the
+component rejects those choices too), offers **Download this device's backup**
+and leaves Cancel available. The test downloaded a plaintext backup containing
+the losing task, verified the accepted encrypted remote primary was unchanged,
+and cancelled without deleting either side. The UI cannot prove that a browser
+actually saved the downloaded file—verify it yourself and store it privately.
+This is a **safe stop and export**, not an automatic merge or complete import
+workflow. On the winning device, separately use Settings → Sync & Backup →
+Import/Export → Export Data to save its plaintext full backup. Do not use
+**Import from File** to combine the two: it replaces data. Keep both devices
+and both backups until a safe merge path exists. A v3/Surgical sync attempt did **not** converge; the Holm option now hides
 and overrides that setting and the adapter forces v2. This is NOT yet a
 restore, rotation, scale or node-durability test. The installed Holm binary
 is 0.321.0; the linked reference is 0.327.0. Re-run on the target version.
@@ -157,12 +164,13 @@ should be uploaded.
 
 1. **Recovery and conflicts:** v2 two-browser sync, sequential offline disjoint
    edits and a forced simultaneous disjoint-task 409 all converged. Racing
-   two independent **first uploads** stopped safely, but the losing client
-   reached a binary conflict dialog, not a non-destructive merge. Design a
-   safe way to import both starting datasets (or a guided export/migration)
-   before advertising this as a general sync backend. Then test same-task
-   edits, restore points and password rotation through the app UI. Holm's
-   atomic snapshot pair does not allow unconditional primary overwrite;
+   two independent **first uploads** stopped safely. The losing client gets
+   a local export and Cancel, but the two histories are **not merged**. Design
+   and test a real non-destructive full-state migration for tasks, projects,
+   archives and settings before advertising this as a general sync backend.
+   Do not treat a full-backup import as a merge: it replaces data. Then test
+   same-task edits, restore points and password rotation through the app UI.
+   Holm's atomic snapshot pair does not allow unconditional primary overwrite;
    never relax CAS just to make the conflict dialog go away.
 2. **Split-file sync:** a v3/Surgical two-browser run failed to converge. Holm
    now forces v2 even when an inherited setting requests v3. Diagnose the

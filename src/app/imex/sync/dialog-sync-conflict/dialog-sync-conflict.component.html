@@ -4,7 +4,14 @@
   <h1 mat-dialog-title>{{ T.F.SYNC.D_CONFLICT.TITLE | translate }}</h1>
 
   <mat-dialog-content>
-    <div [innerHTML]="T.F.SYNC.D_CONFLICT.TEXT | translate"></div>
+    @if (isFirstHolm) {
+      <p>{{ T.F.SYNC.FORM.HOLM.FIRST_CONFLICT | translate }}</p>
+      @if (exportError()) {
+        <p role="alert">{{ T.F.SYNC.FORM.HOLM.EXPORT_ERROR | translate }}</p>
+      }
+    } @else {
+      <div [innerHTML]="T.F.SYNC.D_CONFLICT.TEXT | translate"></div>
+    }
     @if (isOwnUploadsMissing) {
       <p>{{ T.F.SYNC.D_CONFLICT.OWN_UPLOADS_MISSING | translate }}</p>
     }
@@ -159,22 +166,32 @@
       >
         {{ T.G.CANCEL | translate }}
       </button>
-      <button
-        (click)="close('USE_REMOTE')"
-        [color]="isHighlightRemote && isHighlightRemoteChanges ? 'primary' : ''"
-        mat-stroked-button
-      >
-        <mat-icon>file_download</mat-icon>
-        {{ T.F.SYNC.D_CONFLICT.USE_REMOTE | translate }}
-      </button>
-      <button
-        (click)="close('USE_LOCAL')"
-        [color]="isHighlightLocal && isHighlightLocalChanges ? 'primary' : ''"
-        mat-stroked-button
-      >
-        <mat-icon>file_upload</mat-icon>
-        {{ T.F.SYNC.D_CONFLICT.USE_LOCAL | translate }}
-      </button>
+      @if (isFirstHolm) {
+        <button
+          (click)="exportHolmLocal()"
+          mat-stroked-button
+        >
+          <mat-icon>file_download</mat-icon>
+          {{ T.F.SYNC.FORM.HOLM.EXPORT_LOCAL | translate }}
+        </button>
+      } @else {
+        <button
+          (click)="close('USE_REMOTE')"
+          [color]="isHighlightRemote && isHighlightRemoteChanges ? 'primary' : ''"
+          mat-stroked-button
+        >
+          <mat-icon>file_download</mat-icon>
+          {{ T.F.SYNC.D_CONFLICT.USE_REMOTE | translate }}
+        </button>
+        <button
+          (click)="close('USE_LOCAL')"
+          [color]="isHighlightLocal && isHighlightLocalChanges ? 'primary' : ''"
+          mat-stroked-button
+        >
+          <mat-icon>file_upload</mat-icon>
+          {{ T.F.SYNC.D_CONFLICT.USE_LOCAL | translate }}
+        </button>
+      }
     </div>
   </mat-dialog-actions>
 }

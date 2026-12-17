@@ -11,6 +11,7 @@ import { T } from '../../../t.const';
 import { SyncLocalStateService } from '../../../op-log/sync/sync-local-state.service';
 import { SyncProviderManager } from '../../../op-log/sync-providers/provider-manager.service';
 import { SyncProviderId } from '../../../op-log/sync-providers/provider.const';
+import { BackupService } from '../../../op-log/backup/backup.service';
 
 const buildConflictData = (overrides: {
   localVectorClock?: VectorClock;
@@ -51,6 +52,7 @@ describe('DialogSyncConflictComponent', () => {
   };
 
   let mockSyncLocalStateService: jasmine.SpyObj<SyncLocalStateService>;
+  let mockBackupService: jasmine.SpyObj<BackupService>;
   let activeProviderId: SyncProviderId;
 
   beforeEach(async () => {
@@ -63,6 +65,7 @@ describe('DialogSyncConflictComponent', () => {
     mockSyncLocalStateService.confirmOverwriteOfUndecryptableRemoteOps.and.returnValue(
       true,
     );
+    mockBackupService = jasmine.createSpyObj('BackupService', ['loadCompleteBackup']);
 
     await TestBed.configureTestingModule({
       imports: [DialogSyncConflictComponent, NoopAnimationsModule],
@@ -73,6 +76,7 @@ describe('DialogSyncConflictComponent', () => {
         { provide: MatDialog, useValue: mockDialog },
         { provide: MAT_DIALOG_DATA, useValue: buildConflictData({}) },
         { provide: SyncLocalStateService, useValue: mockSyncLocalStateService },
+        { provide: BackupService, useValue: mockBackupService },
         {
           provide: SyncProviderManager,
           useValue: { getActiveProvider: () => ({ id: activeProviderId }) },
@@ -136,6 +140,52 @@ describe('DialogSyncConflictComponent', () => {
       expect(
         mockSyncLocalStateService.confirmOverwriteOfUndecryptableRemoteOps,
       ).toHaveBeenCalled();
+    });
+  });
+
+  describe('first sync on Holm with independent starting data', () => {
+    it('blocks both destructive choices but leaves Cancel available', () => {
+      activeProviderId = SyncProviderId.Holm;
+      const component = createComponent(buildConflictData({}));
+      expect(component.isFirstHolm).toBeTrue();
+      component.close('USE_LOCAL');
+      component.close('USE_REMOTE');
+      component.close('USE_LOCAL', true);
+      component.close('USE_REMOTE', true);
+      expect(TestBed.inject(MatDialogRef).close).not.toHaveBeenCalled();
+      component.close();
+      expect(TestBed.inject(MatDialogRef).close).toHaveBeenCalledWith(undefined);
+    });
+
+    it('renders only Cancel and a local export, not Keep local/remote', () => {
+      activeProviderId = SyncProviderId.Holm;
+      const fixture = TestBed.createComponent(DialogSyncConflictComponent);
+      fixture.detectChanges();
+      const buttons = fixture.nativeElement.querySelectorAll('mat-dialog-actions button');
+      expect(buttons.length).toBe(2);
+    });
+
+    it('keeps sync stopped and shows an error when the local export fails', async () => {
+      activeProviderId = SyncProviderId.Holm;
+      mockBackupService.loadCompleteBackup.and.rejectWith(new Error('storage failed'));
+      const component = createComponent(buildConflictData({}));
+
+      await component.exportHolmLocal();
+
+      expect(mockBackupService.loadCompleteBackup).toHaveBeenCalledOnceWith(true);
+      expect(component.exportError()).toBeTrue();
+      expect(TestBed.inject(MatDialogRef).close).not.toHaveBeenCalled();
+    });
+
+    it('does not block an already-synced Holm client', () => {
+      activeProviderId = SyncProviderId.Holm;
+      const data = buildConflictData({ lastSyncedVectorClock: { clientA: 1 } });
+      expect(createComponent(data).isFirstHolm).toBeFalse();
+    });
+
+    it('does not affect WebDAV first-sync choices', () => {
+      activeProviderId = SyncProviderId.WebDAV;
+      expect(createComponent(buildConflictData({})).isFirstHolm).toBeFalse();
     });
   });
 

@@ -1,6 +1,7 @@
 // Opt-in real-app concurrent FIRST-upload test. Fresh disposable Holm node only.
 // Two isolated browsers have different local tasks before either has synced.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
 const origin = process.env.HOLM_TEST_ORIGIN;
@@ -227,7 +228,7 @@ try {
     'loser must not overwrite the accepted first upload',
   );
   const manualConflict = dialogs.some((text) =>
-    text.includes('cannot be merged automatically'),
+    text.includes('There is no safe automatic merge'),
   );
   assert.ok(
     manualConflict,
@@ -238,8 +239,32 @@ try {
     false,
     'do not claim remote work was merged into local state',
   );
+  const conflictDialog = loser.page.locator('mat-dialog-container').last();
+  const buttons = await conflictDialog
+    .locator('mat-dialog-actions button')
+    .allInnerTexts();
+  assert.equal(
+    buttons.length,
+    2,
+    'Holm first conflict must only offer Cancel and Export',
+  );
+  assert.ok(!buttons.some((text) => /Keep local|Keep remote/i.test(text)));
+  const downloadEvent = loser.page.waitForEvent('download', { timeout: 15000 });
+  await conflictDialog
+    .getByRole('button', { name: /Download this device's backup/i })
+    .click();
+  const backup = await downloadEvent;
+  assert.match(backup.suggestedFilename(), /^super-productivity-holm-local-.*\.json$/);
+  const backupText = await readFile(await backup.path(), 'utf8');
+  assert.ok(backupText.includes(loserTitle), 'local backup must retain the losing task');
+  assert.deepEqual(await readPrimary(winner.page), primaryBeforeRetry);
+  await conflictDialog.getByRole('button', { name: /Cancel/i }).click();
+  await loser.page
+    .getByText(loserTitle, { exact: true })
+    .first()
+    .waitFor({ state: 'visible' });
   console.log(
-    'First-upload loser stopped at binary conflict; no automatic loss, no automatic merge',
+    'First-upload conflict: local export verified, remote intact, destructive choices unavailable',
   );
   await Promise.all(clients.map(({ context }) => context.close()));
 } catch (error) {

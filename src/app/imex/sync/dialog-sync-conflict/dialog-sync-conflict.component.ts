@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import {
   MAT_DIALOG_DATA,
   MatDialog,
@@ -28,6 +28,8 @@ import { SyncLocalStateService } from '../../../op-log/sync/sync-local-state.ser
 import { SyncProviderManager } from '../../../op-log/sync-providers/provider-manager.service';
 import { SyncProviderId } from '../../../op-log/sync-providers/provider.const';
 import { SyncFirstChoiceComponent } from '../sync-first-choice/sync-first-choice.component';
+import { BackupService } from '../../../op-log/backup/backup.service';
+import { download } from '../../../util/download';
 
 @Component({
   selector: 'dialog-sync-conflict',
@@ -54,6 +56,9 @@ export class DialogSyncConflictComponent {
   private _translateService = inject(TranslateService);
   private _dateTimeFormatService = inject(DateTimeFormatService);
   private _syncLocalStateService = inject(SyncLocalStateService);
+  private _providerManager = inject(SyncProviderManager);
+  private _backupService = inject(BackupService);
+  readonly exportError = signal(false);
   data = inject<ConflictData>(MAT_DIALOG_DATA);
 
   // Exposed so the template can pass the reactive locale to the now-pure
@@ -69,7 +74,11 @@ export class DialogSyncConflictComponent {
   isFirstSuperSync =
     this.data.reason === ConflictReason.NoLastSync &&
     !this.local.lastSyncedVectorClock &&
-    inject(SyncProviderManager).getActiveProvider()?.id === SyncProviderId.SuperSync;
+    this._providerManager.getActiveProvider()?.id === SyncProviderId.SuperSync;
+  isFirstHolm =
+    this.data.reason === ConflictReason.NoLastSync &&
+    !this.local.lastSyncedVectorClock &&
+    this._providerManager.getActiveProvider()?.id === SyncProviderId.Holm;
 
   isHighlightRemote =
     this.remote.lastUpdate !== null && this.remote.lastUpdate > this.local.lastUpdate;
@@ -94,6 +103,9 @@ export class DialogSyncConflictComponent {
 
   /** `isWarned`: the choice already showed its warning, so skip the confirm. */
   close(res?: DialogConflictResolutionResult, isWarned = false): void {
+    // Two independent first histories are not mergeable by the file protocol.
+    // Do not expose a programmatic shortcut to either destructive choice.
+    if (this.isFirstHolm && res) return;
     // #9256: Keep local force-uploads with a clean slate, which deletes remote
     // ops this device could not decrypt.
     if (
@@ -122,6 +134,19 @@ export class DialogSyncConflictComponent {
         });
     } else {
       this._matDialogRef.close(res);
+    }
+  }
+
+  async exportHolmLocal(): Promise<void> {
+    this.exportError.set(false);
+    try {
+      const data = await this._backupService.loadCompleteBackup(true);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      await download(`super-productivity-holm-local-${stamp}.json`, JSON.stringify(data));
+      // A browser can initiate a download but cannot prove the user saved it.
+      // Leave this dialog and the unsynced local data untouched.
+    } catch {
+      this.exportError.set(true);
     }
   }
 
