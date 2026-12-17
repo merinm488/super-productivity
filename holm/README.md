@@ -132,8 +132,15 @@ at `window.fetch` before the PWA service worker, then releases them together.
 Two fresh-node runs each returned one 200 and one 409; the losing browser kept
 its edit, retried without choosing a destructive conflict option, and both
 browsers displayed both edits after reload. This covers disjoint-task 409
-recovery, not same-task semantic conflicts or competing first-time snapshots.
-A v3/Surgical sync attempt did **not** converge; the Holm option now hides
+recovery, not same-task semantic conflicts. `holm/tests/app-first-upload.e2e.mjs`
+races two **different pre-existing local task sets** against an empty Holm store.
+One first upload was accepted (200), the other refused (409). On retry the
+loser retained its own task and the winner's encrypted primary remained
+unchanged, but Super Productivity opened its existing **binary conflict**
+dialog: the two independent histories could not be auto-merged. Do not choose
+Keep local or Keep remote without exporting BOTH devices; either can discard
+one side's work. This scenario is fail-closed, **not converged**. A v3/Surgical
+sync attempt did **not** converge; the Holm option now hides
 and overrides that setting and the adapter forces v2. This is NOT yet a
 restore, rotation, scale or node-durability test. The installed Holm binary
 is 0.321.0; the linked reference is 0.327.0. Re-run on the target version.
@@ -149,11 +156,14 @@ should be uploaded.
 ## Remaining work before production use
 
 1. **Recovery and conflicts:** v2 two-browser sync, sequential offline disjoint
-   edits and a forced simultaneous disjoint-task 409 all converged. Next test
-   **competing first uploads**, same-task edits, restore points and password
-   rotation through the app UI. Holm's atomic snapshot pair does not allow
-   unconditional primary overwrite. Preserve pending edits and verify the
-   user-visible recovery path rather than relaxing CAS to make a dialog succeed.
+   edits and a forced simultaneous disjoint-task 409 all converged. Racing
+   two independent **first uploads** stopped safely, but the losing client
+   reached a binary conflict dialog, not a non-destructive merge. Design a
+   safe way to import both starting datasets (or a guided export/migration)
+   before advertising this as a general sync backend. Then test same-task
+   edits, restore points and password rotation through the app UI. Holm's
+   atomic snapshot pair does not allow unconditional primary overwrite;
+   never relax CAS just to make the conflict dialog go away.
 2. **Split-file sync:** a v3/Surgical two-browser run failed to converge. Holm
    now forces v2 even when an inherited setting requests v3. Diagnose the
    state/ops ordering and test crash windows, retries and quota before enabling

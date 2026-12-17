@@ -1477,7 +1477,7 @@
         "PASSWORD_SET_INFO": "🔒 Encryption password is set.",
         "HOLM": {
           "L_PROVIDER": "Holm (experimental, browser only)",
-          "INFO_TEXT": "Sign in to this Holm app before setting up sync. Your data must be encrypted with a password before upload. Desktop and mobile apps are not supported yet.",
+          "INFO_TEXT": "Sign in to this Holm app before setting up sync. Data must be encrypted with a password before upload. If another device has different unsynced work, first sync can stop with a conflict. Back up both devices before choosing Keep local or Keep remote: either choice discards changes. Desktop and mobile apps are not supported yet.",
           "BTN_SIGN_IN": "Sign in to Holm",
           "SIGN_IN_REQUIRED": "Sign in to the Holm app with the account you want to sync, then try again.",
           "ENCRYPTION_REQUIRED": "Set an encryption password to enable Holm sync. Nothing has been uploaded.",
