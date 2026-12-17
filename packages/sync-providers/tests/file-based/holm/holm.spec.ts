@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { HolmFileSyncProvider, type HolmDeps } from '../../../src/file-based/holm/holm';
+import {
+  HolmFileSyncProvider,
+  type HolmDeps,
+  type HolmPrivateCfg,
+} from '../../../src/file-based/holm/holm';
 import {
   AuthFailSPError,
   InvalidDataSPError,
@@ -9,15 +13,27 @@ import {
 
 const cipher = `pf_CE3__${Buffer.from('test'.repeat(12)).toString('base64')}`;
 
-const makeProvider = (mockFetch: ReturnType<typeof vi.fn>): HolmFileSyncProvider => {
+const makeProvider = (
+  mockFetch: ReturnType<typeof vi.fn>,
+  memberId: string | null = 'member-1',
+): HolmFileSyncProvider => {
+  let cfg: HolmPrivateCfg | null = memberId ? { memberId } : null;
   const deps: HolmDeps = {
     webFetch: () => mockFetch as typeof fetch,
     credentialStore: {
-      load: async () => ({}),
-      setComplete: async () => {},
-      updatePartial: async () => {},
-      upsertPartial: async () => {},
-      clear: async () => {},
+      load: async () => cfg,
+      setComplete: async (next) => {
+        cfg = next;
+      },
+      updatePartial: async (changes) => {
+        cfg = { ...cfg, ...changes };
+      },
+      upsertPartial: async (changes) => {
+        cfg = { ...cfg, ...changes };
+      },
+      clear: async () => {
+        cfg = null;
+      },
     },
   };
   return new HolmFileSyncProvider(deps);
@@ -37,6 +53,40 @@ describe('Holm browser file transport (not wired into sync UI)', () => {
       credentials: 'same-origin',
       redirect: 'error',
     });
+  });
+
+  it('fails closed on a changed session and pins the member on every file request', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ memberId: 'other-member' }))
+      .mockResolvedValueOnce(
+        Response.json({ error: 'MEMBER_MISMATCH' }, { status: 403 }),
+      );
+    const provider = makeProvider(request);
+    expect(await provider.isReady()).toBe(false);
+    await expect(provider.getFileRev('sync-data.json', null)).rejects.toBeInstanceOf(
+      AuthFailSPError,
+    );
+    expect((request.mock.calls[1][1].headers as Headers).get('X-SP-Sync-Member')).toBe(
+      'member-1',
+    );
+  });
+
+  it('binds only once to a deliberate first member and refuses silent account switching', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ memberId: 'member-1' }))
+      .mockResolvedValueOnce(Response.json({ memberId: 'member-2' }));
+    const provider = makeProvider(request, null);
+    await expect(
+      provider.uploadFile('sync-data.json', cipher, null),
+    ).rejects.toBeInstanceOf(AuthFailSPError);
+    expect(request).not.toHaveBeenCalled();
+    expect(await provider.bindCurrentMember()).toBe('member-1');
+    await expect(provider.bindCurrentMember()).rejects.toBeInstanceOf(AuthFailSPError);
+    await expect(provider.setPrivateCfg({ memberId: 'member-2' })).rejects.toBeInstanceOf(
+      AuthFailSPError,
+    );
   });
 
   it('reads a revision without downloading and validates encrypted file downloads', async () => {

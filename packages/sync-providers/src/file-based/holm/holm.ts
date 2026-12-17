@@ -11,7 +11,12 @@ import {
 } from '../../errors';
 
 export const PROVIDER_ID_HOLM = 'Holm' as const;
-export type HolmPrivateCfg = Record<string, never>;
+export interface HolmPrivateCfg {
+  /** Pinned Holm member identity; an account switch must not reuse sync cursors. */
+  memberId?: string;
+  encryptKey?: string;
+  isEncryptionEnabled?: boolean;
+}
 
 export interface HolmDeps {
   /** Must use the browser's current same-origin fetch, never an external API URL. */
@@ -59,18 +64,40 @@ export class HolmFileSyncProvider implements FileSyncProvider<
   }
 
   async isReady(): Promise<boolean> {
-    const response = await this._request(SESSION_ENDPOINT, { method: 'GET' });
+    const cfg = await this.privateCfg.load();
+    if (!cfg?.memberId) return false;
+    const response = await this._sessionRequest();
     if (response.status === 401) return false;
     await this._assertOk(response);
     const body: unknown = await response.json();
     return (
       !!body &&
       typeof body === 'object' &&
-      typeof (body as { memberId?: unknown }).memberId === 'string'
+      (body as { memberId?: unknown }).memberId === cfg.memberId
     );
   }
 
+  /** Called deliberately at first setup; never silently rebind an existing sync target. */
+  async bindCurrentMember(): Promise<string> {
+    const response = await this._sessionRequest();
+    await this._assertOk(response);
+    const body: unknown = await response.json();
+    const id = (body as { memberId?: unknown } | null)?.memberId;
+    if (typeof id !== 'string' || !id)
+      throw new InvalidDataSPError('Holm session has no member ID');
+    const cfg = await this.privateCfg.load();
+    if (cfg?.memberId && cfg.memberId !== id) {
+      throw new AuthFailSPError('Holm account changed; use a deliberate new sync target');
+    }
+    await this.privateCfg.setComplete({ ...cfg, memberId: id });
+    return id;
+  }
+
   async setPrivateCfg(cfg: HolmPrivateCfg): Promise<void> {
+    const current = await this.privateCfg.load();
+    if (!cfg.memberId || (current?.memberId && current.memberId !== cfg.memberId)) {
+      throw new AuthFailSPError('Holm target identity must be bound explicitly');
+    }
     await this.privateCfg.setComplete(cfg);
   }
 
@@ -180,9 +207,22 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     return `${FILE_ENDPOINT}?path=${encodeURIComponent(path)}`;
   }
 
-  private _request(path: string, init: RequestInit): Promise<Response> {
+  private _sessionRequest(): Promise<Response> {
+    return this._deps.webFetch()(SESSION_ENDPOINT, {
+      method: 'GET',
+      credentials: 'same-origin',
+      redirect: 'error',
+    });
+  }
+
+  private async _request(path: string, init: RequestInit): Promise<Response> {
+    const cfg = await this.privateCfg.load();
+    if (!cfg?.memberId) throw new AuthFailSPError('Holm sync account is not bound');
+    const headers = new Headers(init.headers);
+    headers.set('X-SP-Sync-Member', cfg.memberId);
     return this._deps.webFetch()(path, {
       ...init,
+      headers,
       credentials: 'same-origin',
       redirect: 'error',
     });

@@ -81,6 +81,13 @@ export default {
     )
       return fail('METHOD_NOT_ALLOWED', 405);
     if (!env.holm.auth.isLoggedIn()) return fail('UNAUTHORIZED', 401);
+    // A pinned client must not apply provider-A's cached revision/cursor to
+    // provider-B's member storage after a browser sign-in switch. Check on EACH
+    // request, including reads, under the session Holm authenticated now.
+    const member = env.holm.auth.getMember();
+    if (!member || request.headers.get('X-SP-Sync-Member') !== member.id) {
+      return fail('MEMBER_MISMATCH', 403);
+    }
 
     // Holm sessions belong to this exact host. Do not accept cross-origin cookie writes.
     if (request.method === 'PUT' || request.method === 'DELETE') {

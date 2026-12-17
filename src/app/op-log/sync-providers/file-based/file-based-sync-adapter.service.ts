@@ -64,6 +64,7 @@ import { StateSnapshotService } from '../../backup/state-snapshot.service';
 import { OperationLogStoreService } from '../../persistence/operation-log-store.service';
 import { stripLocalOnlySyncSettingsFromAppData } from '../../../features/config/local-only-sync-settings.util';
 import { compactToSyncOp, syncOpToCompact } from './file-based-sync-op-codec.util';
+import { hasAtomicSnapshotPair } from './atomic-snapshot-capable';
 
 /**
  * Adapter that enables file-based sync providers (WebDAV, Dropbox, LocalFile)
@@ -491,7 +492,11 @@ export class FileBasedSyncAdapterService {
     // with no runtime property, so cast through unknown.
     return new Proxy(rawProvider, {
       get: (target, prop, receiver) => {
-        if (prop === 'uploadFile' || prop === 'removeFile') {
+        if (
+          prop === 'uploadFile' ||
+          prop === 'removeFile' ||
+          prop === 'uploadSnapshotPair'
+        ) {
           const writeFn = Reflect.get(target, prop, receiver) as (
             ...args: unknown[]
           ) => Promise<unknown>;
@@ -1444,6 +1449,7 @@ export class FileBasedSyncAdapterService {
         FILE_BASED_SYNC_CONSTANTS.SYNC_FILE,
         FILE_BASED_SYNC_CONSTANTS.BACKUP_FILE,
         uploadData,
+        this._lastSeenRevs.get(providerKey) ?? null,
       );
     }
 
@@ -2869,6 +2875,7 @@ export class FileBasedSyncAdapterService {
       FILE_BASED_SYNC_CONSTANTS.OPS_FILE,
       FILE_BASED_SYNC_CONSTANTS.OPS_BACKUP_FILE,
       opsEncoded,
+      this._lastSeenRevs.get(providerKey) ?? null,
     );
     await this._writeTombstoneAndNeutralizeBak(provider, cfg, encryptKey);
 
@@ -2992,24 +2999,20 @@ export class FileBasedSyncAdapterService {
   }
 
   /**
-   * Force-writes the SAME payload to the `.bak` FIRST, then the primary. Used by
-   * snapshot uploads (force-upload / "Use Local" / E2EE re-encryption): a
-   * snapshot replaces the remote wholesale, so the pre-snapshot .bak must not
-   * survive it — a stale .bak encrypted with a ROTATED-AWAY key would otherwise
-   * be silently "recovered" by a still-old-key client (suppressing its
-   * wrong-password prompt) and heal-uploaded back over the new-key primary,
-   * reverting the rotation. Unlike the op-path backup, the .bak write here is
-   * deliberately FATAL: leaving the stale artifact behind breaks the snapshot's
-   * replace-everything contract, and aborting BEFORE the primary write leaves the
-   * remote fully consistent for a retry. (.bak-first also means a crash between
-   * the writes leaves a valid old primary + new .bak — nothing stale to recover.)
+   * Generic snapshot replacement is backup-first: stale rotated-key backups
+   * must not survive a force primary write, and backup failure must abort it.
+   * Atomic providers commit both under CAS; 409 never falls back, null creates only.
    */
   private async _forceUploadWithBakFirst(
     provider: GuardedFileSyncProvider,
-    primaryPath: string,
+    primaryPath: 'sync-data.json' | 'sync-ops.json',
     bakPath: string,
     encoded: string,
+    revToMatch: string | null,
   ): Promise<{ rev: string }> {
+    if (hasAtomicSnapshotPair(provider)) {
+      return provider.uploadSnapshotPair(primaryPath, encoded, revToMatch);
+    }
     await provider.uploadFile(bakPath, encoded, null, true);
     return provider.uploadFile(primaryPath, encoded, null, true);
   }

@@ -17,7 +17,10 @@ the primary's revision (null means **create only**) before atomically writing
 both its `.bak` and primary in one DS transaction. A stale request changes
 neither file and returns 409; it does not implement an unconditional restore.
 The file routes store an **opaque** `dataStr` per signed-in member in
-`env.holm.app.member.ds`. A DS transaction compares revisions and
+`env.holm.app.member.ds`. For every file/snapshot request, a configured client
+sends its pinned member ID in `X-SP-Sync-Member`; Holm compares it against the
+current session before touching storage. This ID is not a credential. A DS
+transaction compares revisions and
 mutates atomically; stale writes return 409. Deletes leave tombstones so
 revisions never reset after delete/recreate. Force PUT is limited to three
 `.bak` artifact names and generated `sync-state__...` files; primary files
@@ -83,16 +86,23 @@ with `npm ci --ignore-scripts` had a runtime Typia transform error. After
 
 `holm/tests/live-transport.mjs` then passed with two isolated Chromium browser
 contexts signed in as the same disposable member: real `@sp/sync-core`-encrypted
-payload was uploaded/read and decrypted. A later disposable-node run tested
+payload was uploaded/read and decrypted. A third context signed in as another
+member got 403 with the first member's pinned ID and 404 for its own empty
+store. `HolmFileSyncProvider` now pins a member ID in its private config, and
+reads/writes fail closed if that session changes. Holm reserves `X-Holm-*`
+headers, so the binding uses `X-SP-Sync-Member` (the first attempted header was
+not visible to app code). A later disposable-node run tested
 two simultaneous snapshot commits at the same revision: one won, one got 409,
 and the backup and primary both held the winner. Data survived a page reload;
-conditional delete succeeded. `HolmFileSyncProvider.uploadSnapshotPair` calls
-this endpoint, but is **not called by Super Productivity's sync adapter yet**.
-Run the live test only against a
-disposable loopback Holm node; set `HOLM_TEST_ORIGIN` to its HTTP app origin,
-`HOLM_TEST_SESSION_A/B` to separately minted exact-host test sessions, and
-optionally `HOLM_TEST_CHROMIUM` to a local Chromium executable. Do **not** use
-production session tokens. This test exercises the transport with test data;
+conditional delete succeeded. The app-side file-sync adapter now knows how
+to call `HolmFileSyncProvider.uploadSnapshotPair`, but that path is **not reached
+by a real app sync yet** because Holm is not registered as an app provider.
+Run the live test only against a disposable loopback Holm node. Set
+`HOLM_TEST_ORIGIN` to its HTTP app origin, `HOLM_TEST_SESSION_A/B` to separate
+exact-host sessions for **one** test member, `HOLM_TEST_SESSION_OTHER` to a
+session for a **different** test member, and optionally `HOLM_TEST_CHROMIUM`
+to a local Chromium executable. Do **not** use production session tokens.
+This test exercises the transport with test data;
 it is **not** Super Productivity's own end-to-end sync, offline merge or
 conflict-recovery path. The installed Holm binary is 0.321.0; the linked
 reference is 0.327.0. Re-run on the target version.
@@ -100,29 +110,37 @@ reference is 0.327.0. Re-run on the target version.
 To reproduce with a new local Holm instance, review/accept its exact current
 licence for that test DB, initialize in development mode on loopback, start
 with dev login enabled, deploy `./holm --spec-v1`, create two test users and
-exact-host-bound sessions with `holm test create-user` and `holm test
-create-session`, then call the app host. Do not use a production database or
-expose development login to the network. `holm/web/` is generated and ignored
+exact-host-bound sessions with `holm test create-user` and
+`holm test create-session`, then call the app host. Do not use a production
+database or expose development login to the network. `holm/web/` is generated and ignored
 by Git; the first release tag would need a reviewed, committed build artifact.
 No real user data should be uploaded.
 
 ## Before calling this an adapter
 
-1. Connect `uploadSnapshotPair` through the app-side file-sync adapter after
-   guarding this new write in its `_withTargetGuard` proxy. A first sync must
-   use null (create only); explicit restores/rotation need an observed primary
-   revision and a clear 409 recovery path. Cover v2/v3 and concurrent first
-   sync with app E2E. In v3 the state file precedes the ops commit; verify
-   failed commits leave only safe orphan state and do not silently fill quota.
-2. Fix the account-switch boundary before exposing the provider. The file
-   adapter keys persisted cursors/revisions by provider ID, and its target
-   invalidation is wired to config changes, not Holm sign-in changes. A browser
-   switching Holm members could reuse the wrong cursor. Detect a member change
-   and abort in-flight operations without resetting on a same-member reload;
-   test this with unsynced edits (a cursor reset can itself cause a conflict).
+1. The app-side file-sync adapter now detects an atomic snapshot-capable
+   provider and calls `uploadSnapshotPair` instead of a backup-first forced
+   pair. Its target-generation proxy guards the new write, and a 409 never
+   falls back to two writes; all existing providers keep their old behavior.
+   **Not yet exercised by an app-level Holm sync:** the provider is not
+   registered in the app factory, so the real first-sync workflow remains
+   unverified. Cover v2/v3 first sync, restore, rotation, concurrent clients
+   and unsynced edits with app E2E before enabling it. Null means create-only;
+   an explicit restore needs an observed primary revision and a clear 409
+   recovery path. In v3, state precedes ops: ensure a losing commit leaves
+   only safe orphan state and does not silently fill quota.
+2. Finish the account-switch workflow before exposing the provider. The client
+   now pins a member ID in its private config, and Holm rejects requests with
+   a mismatched session on every read/write. This **halts sync** instead of
+   reusing another member's cursor, but does not offer a safe switch/rebind UI.
+   The file adapter keys
+   persisted cursors/revisions by provider ID, and its target invalidation is
+   wired to config changes, not Holm sign-in changes. Design an explicit switch
+   with backup/export, target invalidation and unsynced-edit handling; do not
+   reset on a same-member reload. Add app-level tests for session changes during
+   an upload and for switching back to the original member.
 3. Wire the client provider into the app behind an **explicit Holm-only web
    build/configuration** after resolving these safety gaps. The class in
-   build/configuration\*\* after resolving the safety gaps. The class in
    `@sp/sync-providers/holm` uses same-origin browser `fetch`, maps HTTP 404/409
    to the existing sync errors, checks encrypted transport shapes and refuses
    unsafe primary force writes. It is not registered in the provider factory

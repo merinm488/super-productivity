@@ -1,15 +1,16 @@
 // Opt-in live Holm transport test, NOT a Super Productivity app-sync E2E.
 // Requires a disposable loopback-only Holm node with the holm/ app deployed,
-// and two exact-host sessions for the SAME test member. No real data.
+// two exact-host sessions for the SAME test member and one for a DIFFERENT member.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { encrypt, decrypt } from '@sp/sync-core';
 
 const origin = process.env.HOLM_TEST_ORIGIN;
 const sessions = [process.env.HOLM_TEST_SESSION_A, process.env.HOLM_TEST_SESSION_B];
-if (!origin || sessions.some((s) => !s)) {
+const otherSession = process.env.HOLM_TEST_SESSION_OTHER;
+if (!origin || sessions.some((s) => !s) || !otherSession) {
   throw new Error(
-    'Set HOLM_TEST_ORIGIN and HOLM_TEST_SESSION_A/B for the disposable node',
+    'Set HOLM_TEST_ORIGIN, HOLM_TEST_SESSION_A/B (one member), and HOLM_TEST_SESSION_OTHER (different member)',
   );
 }
 const url = new URL(origin);
@@ -47,27 +48,32 @@ try {
   );
   const [a, b] = pages;
   assert.equal(a.me, b.me, 'both browsers must be the same test member');
+  const boundMemberId = a.me;
   const path = 'sync-data.json'; // Run ONLY for a fresh, disposable test member.
   const snapshot = async (page, dataStr, revToMatch) =>
     page.evaluate(
-      async ({ dataStr, revToMatch }) => {
+      async ({ dataStr, revToMatch, boundMemberId }) => {
         const response = await fetch('/api/holm-sync/snapshot', {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-SP-Sync-Member': boundMemberId,
+          },
           body: JSON.stringify({ primaryPath: 'sync-data.json', dataStr, revToMatch }),
         });
         return { status: response.status, data: await response.json() };
       },
-      { dataStr, revToMatch },
+      { dataStr, revToMatch, boundMemberId },
     );
   const send = async (page, method, body, revision, filePath = path) =>
     page.evaluate(
-      async ({ method, body, revision, path: filePath }) => {
+      async ({ method, body, revision, path: filePath, boundMemberId }) => {
         const response = await fetch(
           `/api/holm-sync/file?path=${encodeURIComponent(filePath)}`,
           {
             method,
             headers: {
+              'X-SP-Sync-Member': boundMemberId,
               ...(method === 'PUT' ? { 'Content-Type': 'application/json' } : {}),
               ...(method === 'DELETE' ? { 'X-Sync-Revision': revision } : {}),
             },
@@ -76,12 +82,36 @@ try {
         );
         return { status: response.status, data: await response.json() };
       },
-      { method, body, revision, path: filePath },
+      { method, body, revision, path: filePath, boundMemberId },
     );
   const v1 = `pf_CE3__${await encrypt(JSON.stringify({ tasks: ['first'] }), password)}`;
   const v2 = `pf_CE3__${await encrypt(JSON.stringify({ tasks: ['first', 'second'] }), password)}`;
   const v3 = `pf_CE3__${await encrypt(JSON.stringify({ tasks: ['first', 'third'] }), password)}`;
-  assert.equal((await snapshot(a.page, v1, null)).status, 200);
+  const firstSnapshot = await snapshot(a.page, v1, null);
+  assert.equal(firstSnapshot.status, 200, JSON.stringify(firstSnapshot.data));
+  const otherContext = await browser.newContext();
+  await otherContext.addCookies([
+    {
+      name: 'holm_session',
+      value: otherSession,
+      domain: url.hostname,
+      path: '/',
+      sameSite: 'Lax',
+    },
+  ]);
+  const otherPage = await otherContext.newPage();
+  assert.equal((await otherPage.goto(origin))?.status(), 200);
+  const otherIds = await otherPage.evaluate(async (expected) => {
+    const memberId = (await (await fetch('/api/holm-sync/session')).json()).memberId;
+    const file = '/api/holm-sync/file?path=sync-data.json';
+    const wrong = await fetch(file, { headers: { 'X-SP-Sync-Member': expected } });
+    const own = await fetch(file, { headers: { 'X-SP-Sync-Member': memberId } });
+    return { memberId, wrongStatus: wrong.status, ownStatus: own.status };
+  }, boundMemberId);
+  assert.notEqual(otherIds.memberId, boundMemberId);
+  assert.equal(otherIds.wrongStatus, 403); // old cursor cannot read another member's file
+  assert.equal(otherIds.ownStatus, 404); // the other member has an empty store
+  await otherContext.close();
   const firstRead = await send(b.page, 'GET');
   assert.equal(firstRead.status, 200);
   assert.equal(firstRead.data.rev, '1');
@@ -114,7 +144,7 @@ try {
   );
   assert.equal((await send(a.page, 'DELETE', undefined, '2')).status, 200);
   console.log(
-    'Two isolated browsers: real SP ciphertext, racing snapshot CAS, atomic backup, reload, conditional delete PASS',
+    'Two isolated browsers: member pinning, real SP ciphertext, racing snapshot CAS, atomic backup, reload, conditional delete PASS',
   );
   await Promise.all(pages.map(({ context }) => context.close()));
 } finally {

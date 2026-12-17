@@ -623,6 +623,49 @@ describe('FileBasedSyncAdapterService', () => {
       expect(mockProvider.removeFile).not.toHaveBeenCalled();
     });
 
+    it('uses a guarded atomic snapshot pair instead of backup-first force writes', async () => {
+      const atomic = jasmine
+        .createSpy('uploadSnapshotPair')
+        .and.resolveTo({ rev: 'rev-2' });
+      const provider = Object.assign(mockProvider, { uploadSnapshotPair: atomic });
+      const guarded = service['_withTargetGuard'](provider, service['_targetGeneration']);
+
+      const result = await service['_forceUploadWithBakFirst'](
+        guarded,
+        'sync-data.json',
+        'sync-data.json.bak',
+        'encrypted',
+        'rev-1',
+      );
+      expect(result).toEqual({ rev: 'rev-2' });
+      expect(atomic).toHaveBeenCalledOnceWith('sync-data.json', 'encrypted', 'rev-1');
+      expect(mockProvider.uploadFile).not.toHaveBeenCalled();
+
+      atomic.and.rejectWith(new UploadRevToMatchMismatchAPIError());
+      await expectAsync(
+        service['_forceUploadWithBakFirst'](
+          guarded,
+          'sync-ops.json',
+          'sync-ops.json.bak',
+          'encrypted',
+          null,
+        ),
+      ).toBeRejectedWithError(UploadRevToMatchMismatchAPIError);
+      expect(mockProvider.uploadFile).not.toHaveBeenCalled(); // no unsafe fallback on 409
+
+      service.invalidateAllTargets();
+      await expectAsync(
+        service['_forceUploadWithBakFirst'](
+          guarded,
+          'sync-data.json',
+          'sync-data.json.bak',
+          'encrypted',
+          null,
+        ),
+      ).toBeRejectedWithError(FileSyncTargetChangedError);
+      expect(atomic).toHaveBeenCalledTimes(2);
+    });
+
     it('aborts a snapshot upload without writing when the target changes mid-operation', async () => {
       // uploadSnapshot is the second write entry point (initial/recovery/
       // migration + REPAIR). Loading archive data happens after the operation

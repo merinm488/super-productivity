@@ -8,6 +8,7 @@ const ciphertext = (label) =>
 function fixture() {
   const users = new Map();
   let user = 'alice';
+  let boundMember = 'alice';
   let loggedIn = true;
   const collection = () => {
     if (!users.has(user)) users.set(user, new Map());
@@ -44,6 +45,7 @@ function fixture() {
     origin = 'https://example.test',
   ) {
     const headers = new Headers();
+    if (boundMember) headers.set('X-SP-Sync-Member', boundMember);
     if (method === 'PUT' || method === 'DELETE') headers.set('Origin', origin);
     if (method === 'PUT') headers.set('Content-Type', 'application/json');
     if (method === 'DELETE') headers.set('X-Sync-Revision', body);
@@ -66,9 +68,14 @@ function fixture() {
     return { status: response.status, body: await response.json() };
   }
   async function snapshot(body, origin = 'https://example.test') {
+    const headers = new Headers([
+      ['Content-Type', 'application/json'],
+      ['Origin', origin],
+    ]);
+    headers.set('X-SP-Sync-Member', boundMember);
     const request = new Request('https://example.test/api/holm-sync/snapshot', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Origin: origin },
+      headers,
       body: JSON.stringify(body),
     });
     const response = await handler.fetch(request, env);
@@ -80,6 +87,9 @@ function fixture() {
     snapshot,
     setUser: (id) => {
       user = id;
+    },
+    setBoundMember: (id) => {
+      boundMember = id;
     },
     setLoggedIn: (value) => {
       loggedIn = value;
@@ -249,7 +259,22 @@ test('member isolation and same-origin writes', async () => {
     revToMatch: null,
   });
   f.setUser('bob');
+  assert.equal((await f.call('GET', 'sync-ops.json')).status, 403);
+  assert.equal(
+    (
+      await f.snapshot({
+        primaryPath: 'sync-data.json',
+        dataStr: ciphertext('bob'),
+        revToMatch: null,
+      })
+    ).status,
+    403,
+  );
+  f.setBoundMember('bob');
   assert.equal((await f.call('GET', 'sync-ops.json')).status, 404);
+  f.setBoundMember(null);
+  assert.equal((await f.call('GET', 'sync-ops.json')).status, 403);
+  f.setBoundMember('bob');
   assert.equal(
     (
       await f.call(
