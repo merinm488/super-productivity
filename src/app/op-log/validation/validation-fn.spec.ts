@@ -13,6 +13,39 @@ import {
 } from '../../features/issue/issue.model';
 import { Task, TaskState } from '../../features/tasks/task.model';
 import { ArchiveModel } from '../../features/time-tracking/time-tracking.model';
+import { WorkContextType } from '../../features/work-context/work-context.model';
+
+describe('validateFull — backup relationship coverage', () => {
+  it('does not reject dangling planner or section task IDs', () => {
+    const day = '2024-12-01';
+    const missingTaskId = 'missing-task';
+    const sectionId = 'inbox-section';
+    const base = createValidAppData();
+    expect(
+      validateFull({
+        ...base,
+        planner: { ...base.planner, days: { [day]: [missingTaskId] } },
+      }).isValid,
+    ).toBe(true);
+    expect(
+      validateFull({
+        ...base,
+        section: {
+          ids: [sectionId],
+          entities: {
+            [sectionId]: {
+              id: sectionId,
+              title: 'Inbox section',
+              contextId: 'INBOX',
+              contextType: WorkContextType.PROJECT,
+              taskIds: [missingTaskId],
+            },
+          },
+        },
+      }).isValid,
+    ).toBe(true);
+  });
+});
 
 /**
  * Regression guard for the forward-compatibility break that surfaced as a false

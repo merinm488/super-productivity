@@ -93,6 +93,86 @@ test('subtasks, archives, different schema and extra slices are refused', () => 
   assert.deepEqual(analyzeFirstSync(a, b).reasonCodes, ['UNSUPPORTED_SLICES']);
 });
 
+const auxiliaryTaskCases = {
+  planner: (data, id) => {
+    data.planner.days['2024-12-01'] = [id];
+  },
+  section: (data, id) => {
+    data.section.ids = ['inbox-section'];
+    data.section.entities['inbox-section'] = {
+      id: 'inbox-section',
+      contextId: 'INBOX_PROJECT',
+      contextType: 'PROJECT',
+      title: 'Private section name',
+      taskIds: [id],
+    };
+  },
+  boards: (data, id) => {
+    data.boards.boardCfgs = [
+      {
+        id: 'board',
+        title: 'Private board name',
+        cols: 1,
+        panels: [
+          {
+            id: 'panel',
+            title: 'Private panel name',
+            includedTagIds: [],
+            excludedTagIds: [],
+            projectIds: ['INBOX_PROJECT'],
+            taskDoneState: 1,
+            scheduledState: 1,
+            isParentTasksOnly: true,
+            taskIds: [id],
+          },
+        ],
+      },
+    ];
+  },
+  reminders: (data, id) => {
+    data.reminders = [
+      {
+        id: 'reminder',
+        remindAt: 1733000000000,
+        title: 'Private reminder',
+        type: 'TASK',
+        relatedId: id,
+      },
+    ];
+  },
+};
+
+for (const [slice, addReference] of Object.entries(auxiliaryTaskCases)) {
+  test(`refuses matching ${slice} state that references a task missing on one side`, () => {
+    const id = 'private-task-id';
+    const a = side(id, 'Private title A');
+    const b = side('other', 'Private title B');
+    addReference(a.data, id);
+    addReference(b.data, id);
+    const originals = structuredClone([a, b]);
+    for (const [left, right] of [
+      [a, b],
+      [b, a],
+    ]) {
+      const result = analyzeFirstSync(left, right);
+      assert.equal(result.status, 'REFUSED');
+      assert.deepEqual(result.reasonCodes, ['AUXILIARY_TASK_STATE']);
+      assertNoContent(result, id, 'Private ');
+    }
+    assert.deepEqual([a, b], originals);
+  });
+}
+
+test('equal board configuration with no explicit task order stays review-only', () => {
+  const a = side('only-a', 'Private title A');
+  const b = side('only-b', 'Private title B');
+  for (const { data } of [a, b]) {
+    auxiliaryTaskCases.boards(data, 'unused');
+    data.boards.boardCfgs[0].panels[0].taskIds = [];
+  }
+  assert.equal(analyzeFirstSync(a, b).status, 'REVIEW_ONLY');
+});
+
 test('CLI reads without writing or echoing paths/contents and uses refusal exit codes', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'holm-first-sync-analysis-'));
   try {

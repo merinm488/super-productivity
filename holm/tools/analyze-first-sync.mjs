@@ -158,6 +158,27 @@ function simpleInbox(data) {
   });
 }
 
+// Equality is not enough: a stale task reference can acquire meaning if that
+// task exists on the other side. Refuse these relationships rather than repair
+// them or infer what either device meant. This is not full import validation.
+function hasSimpleAuxiliaryTaskState(data) {
+  const { planner, section, boards, reminders } = data;
+  return (
+    plain(planner) &&
+    same(planner.days, {}) &&
+    same(section, { ids: [], entities: {} }) &&
+    plain(boards) &&
+    Array.isArray(boards.boardCfgs) &&
+    boards.boardCfgs.every(
+      (board) =>
+        plain(board) &&
+        Array.isArray(board.panels) &&
+        board.panels.every((panel) => plain(panel) && same(panel.taskIds, [])),
+    ) &&
+    same(reminders, [])
+  );
+}
+
 export function analyzeFirstSync(left, right) {
   try {
     const leftProblem = inspect(left);
@@ -173,6 +194,8 @@ export function analyzeFirstSync(left, right) {
     if (same(a, b)) return outcome('IDENTICAL', [], l, r);
     if (!simpleInbox(a) || !simpleInbox(b))
       return outcome('REFUSED', ['COMPLEX_STATE'], l, r);
+    if (!hasSimpleAuxiliaryTaskState(a) || !hasSimpleAuxiliaryTaskState(b))
+      return outcome('REFUSED', ['AUXILIARY_TASK_STATE'], l, r);
     if (a.task.ids.some((id) => id in b.task.entities)) {
       return outcome('REFUSED', ['SHARED_TASK_ID'], l, r);
     }
