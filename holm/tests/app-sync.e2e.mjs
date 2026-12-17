@@ -15,6 +15,7 @@ const url = new URL(origin);
 if (url.protocol !== 'http:' || !url.hostname.endsWith('.holm.localhost')) {
   throw new Error('This test requires a local HTTP .holm.localhost app host');
 }
+const sameTaskTest = process.env.HOLM_TEST_SAME_TASK === '1';
 const password = 'disposable-app-sync-test-only-123456';
 const browser = await chromium.launch({
   executablePath: process.env.HOLM_TEST_CHROMIUM || undefined,
@@ -128,6 +129,82 @@ async function setupHolm(page, expectedMethod) {
     .locator('mat-dialog-container')
     .first()
     .waitFor({ state: 'hidden', timeout: 15000 });
+}
+
+function taskTitle(page, title) {
+  return page.locator('task-title').getByText(title, { exact: true });
+}
+
+async function editTaskTitle(page, before, after) {
+  const title = taskTitle(page, before);
+  await title.click();
+  const editor = page.locator('task task-title textarea');
+  await editor.fill(after);
+  await editor.press('Tab'); // Commit the title on blur, as in the normal UI.
+  await taskTitle(page, after).waitFor({ state: 'visible' });
+}
+
+function waitForPrimary(client, method) {
+  const response = client.page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname === '/api/holm-sync/file' &&
+      new URL(r.url()).searchParams.get('path') === 'sync-data.json' &&
+      r.request().method() === method &&
+      r.status() === 200,
+    { timeout: 45000 },
+  );
+  void response.catch(() => {}); // Retain the original click/reconnect error.
+  return response;
+}
+
+async function syncPrimary(client, method, reconnect = false) {
+  const response = waitForPrimary(client, method);
+  if (reconnect) await client.context.setOffline(false);
+  await client.page.locator('button.sync-btn').first().click({ noWaitAfter: true });
+  return response;
+}
+
+async function verifySameTaskTitleConflict(a, b, originalTitle) {
+  const titleA = 'Holm same task older title';
+  const titleB = 'Holm same task newer title';
+  const taskIdFor = (client, title) =>
+    client.page
+      .locator('task')
+      .filter({ has: taskTitle(client.page, title) })
+      .getAttribute('data-task-id');
+  const taskId = await taskIdFor(a, originalTitle);
+  assert.ok(taskId);
+  assert.equal(await taskIdFor(b, originalTitle), taskId);
+
+  await Promise.all([a.context.setOffline(true), b.context.setOffline(true)]);
+  await editTaskTitle(a.page, originalTitle, titleA);
+  await editTaskTitle(b.page, originalTitle, titleB);
+
+  // Enforce A's upload before B can read it. This is concurrent editing from
+  // a shared base, not simultaneous transport PUTs with a stale revision.
+  await syncPrimary(a, 'PUT', true);
+  assert.equal(await taskIdFor(a, titleA), taskId);
+  assert.equal(await taskIdFor(b, titleB), taskId);
+  const bUpload = waitForPrimary(b, 'PUT');
+  await syncPrimary(b, 'GET', true);
+  await bUpload;
+  const aDownload = await syncPrimary(a, 'GET');
+  const encrypted = (await aDownload.json()).dataStr;
+  assert.match(encrypted, /^pf_C?E\d+__/);
+  assert.ok(!encrypted.includes(titleA) && !encrypted.includes(titleB));
+
+  const assertConverged = async (client) => {
+    await taskTitle(client.page, titleB).waitFor({ state: 'visible', timeout: 20000 });
+    assert.equal(await taskIdFor(client, titleB), taskId);
+    assert.equal(await taskTitle(client.page, titleA).count(), 0);
+    assert.equal(await client.page.locator('mat-dialog-container').count(), 0);
+  };
+  await Promise.all([assertConverged(a), assertConverged(b)]);
+  await Promise.all([a.page.reload(), b.page.reload()]);
+  await Promise.all([assertConverged(a), assertConverged(b)]);
+  console.log(
+    'Same-task offline title conflict: newer title on both clients after reload PASS',
+  );
 }
 
 let clients = [];
@@ -375,6 +452,8 @@ try {
       'Losing edit survived 409; both clients converged after retries and reload PASS',
     );
   }
+
+  if (sameTaskTest) await verifySameTaskTitleConflict(a, b, taskA);
 
   await Promise.all([a.context.close(), b.context.close()]);
 } catch (error) {

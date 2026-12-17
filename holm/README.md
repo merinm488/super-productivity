@@ -132,7 +132,15 @@ at `window.fetch` before the PWA service worker, then releases them together.
 Two fresh-node runs each returned one 200 and one 409; the losing browser kept
 its edit, retried without choosing a destructive conflict option, and both
 browsers displayed both edits after reload. This covers disjoint-task 409
-recovery, not same-task semantic conflicts. `holm/tests/app-first-upload.e2e.mjs`
+recovery, not same-task semantic conflicts. On a separate fresh disposable node,
+`HOLM_TEST_SAME_TASK=1` runs an overlapping-title test: both signed-in browsers
+rename the same synced task while offline, A edits and reconnects first, and
+B edits later and reconnects second. On Holm 0.321.0, B downloaded A's write
+and uploaded the resolution. Both browsers displayed B's later title on the
+same task ID after reload, with no whole-state conflict choice. The older title
+was no longer the active title; this does not establish recovery of the losing
+value or preservation of different fields edited on the same task. The v2
+primary was still encrypted. `holm/tests/app-first-upload.e2e.mjs`
 races two **different pre-existing local task sets** against an empty Holm store.
 One first upload was accepted (200), the other refused (409). On retry the
 loser retained its own task and the winner's encrypted primary remained
@@ -174,7 +182,8 @@ should be uploaded.
    or imports. Design and test a real non-destructive full-state migration for tasks, projects,
    archives and settings before advertising this as a general sync backend.
    Do not treat a full-backup import as a merge: it replaces data. Then test
-   same-task edits, restore points and password rotation through the app UI.
+   same-task edits beyond the later-title case (especially disjoint fields and
+   reverse ordering), restore points and password rotation through the app UI.
    Holm's atomic snapshot pair does not allow unconditional primary overwrite;
    never relax CAS just to make the conflict dialog go away.
 2. **Split-file sync:** a v3/Surgical two-browser run failed to converge. Holm
