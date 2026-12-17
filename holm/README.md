@@ -38,18 +38,31 @@ node --test holm/tests/api.test.mjs
 holm app validate ./holm --spec-v1
 ```
 
-These use mocked storage / Holm's static ingestion validator; **they do not
-establish actual Holm transaction semantics or deployed runtime compatibility**.
-Real Holm runtime tests on a fresh test DB require explicit acceptance of Holm's
-licence for that DB. Do not use the pre-existing `~/.holm/data.db` for these tests.
-Do not put real data here yet. No `web/` build has been produced, and no node has
-been deployed or tested.
+Unit tests use mocked storage; the validator checks only confined ingestion.
+A real runtime smoke test was also run on **Holm 0.321.0** on a separate,
+loopback-only, disposable database (not `~/.holm/data.db`). The `holm/` folder
+was deployed under `sp-adapter.holm.localhost`. Host-bound test sessions
+confirmed: anonymous GET 401, Alice PUT/GET 200, Bob GET 404, concurrent PUTs
+with the same revision producing exactly one 200 and one 409, cross-origin PUT
+403, plaintext upload 400, stale DELETE 409, successful DELETE/recreate with
+revision increasing from 2 to 4, data persisting after server restart, and
+oversized upload 413. The disposable server was stopped after testing. This
+is **not** a real Super Productivity client test. The installed binary is
+0.321.0; the linked Holm reference is 0.327.0. Re-run on the target version.
+
+To reproduce with a new local Holm instance, review/accept its exact current
+licence for that test DB, initialize in development mode on loopback, start
+with dev login enabled, deploy `./holm --spec-v1`, create two test users and
+exact-host-bound sessions with `holm test create-user` and `holm test
+create-session`, then call the app host. Do not use a production database or
+expose development login to the network. No `web/` build has been produced;
+no real user data should be uploaded.
 
 ## Before calling this an adapter
 
-1. Spike on a disposable Holm node: concurrent conditional writes, session
-   isolation, tombstones, storage quota, request-body ceiling, SPA/static build
-   and service worker. Exercise real clients with a real Holm binary.
+1. Complete the Holm spike: storage quota, larger real encrypted file-based
+   envelopes, SPA/static build, service worker, and authentication beyond browser
+   sessions. Exercise real clients and repeat against the intended Holm version.
 2. Add a client provider within `packages/sync-providers` and app-side factory
    wiring, respecting `docs/sync-and-op-log/contributor-sync-model.md` and the
    existing file-based sync contract. Test format v2/v3, first sync, retries,
