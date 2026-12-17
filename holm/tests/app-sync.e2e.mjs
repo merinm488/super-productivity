@@ -157,6 +157,77 @@ try {
     .first()
     .waitFor({ state: 'visible', timeout: 20000 });
   console.log('Real app v2 sync: encrypted upload, A → B, B → A and A reload PASS');
+
+  if (process.env.HOLM_TEST_OFFLINE === '1') {
+    const offlineA = 'Holm offline edit from browser A';
+    const offlineB = 'Holm offline edit from browser B';
+    await Promise.all([a.context.setOffline(true), b.context.setOffline(true)]);
+    await addTask(a.page, offlineA);
+    await addTask(b.page, offlineB);
+
+    await a.context.setOffline(false);
+    const firstWrite = a.page.waitForResponse(
+      (r) =>
+        r.url().includes('/api/holm-sync/file?') &&
+        r.request().method() === 'PUT' &&
+        r.status() === 200,
+      { timeout: 45000 },
+    );
+    void firstWrite.catch(() => {});
+    await a.page.locator('button.sync-btn').first().click({ noWaitAfter: true });
+    await firstWrite;
+
+    const bRead = b.page.waitForResponse(
+      (r) =>
+        r.url().includes('/api/holm-sync/file?') &&
+        r.request().method() === 'GET' &&
+        r.status() === 200,
+      { timeout: 45000 },
+    );
+    const bWrite = b.page.waitForResponse(
+      (r) =>
+        r.url().includes('/api/holm-sync/file?') &&
+        r.request().method() === 'PUT' &&
+        r.status() === 200,
+      { timeout: 45000 },
+    );
+    void bRead.catch(() => {});
+    void bWrite.catch(() => {});
+    await b.context.setOffline(false);
+    await b.page.locator('button.sync-btn').first().click({ noWaitAfter: true });
+    await bRead;
+    await b.page
+      .getByText(offlineA, { exact: true })
+      .first()
+      .waitFor({ state: 'visible', timeout: 20000 });
+    await bWrite;
+
+    const aRead = a.page.waitForResponse(
+      (r) =>
+        r.url().includes('/api/holm-sync/file?') &&
+        r.request().method() === 'GET' &&
+        r.status() === 200,
+      { timeout: 45000 },
+    );
+    void aRead.catch(() => {});
+    await a.page.locator('button.sync-btn').first().click({ noWaitAfter: true });
+    await aRead;
+    await a.page
+      .getByText(offlineB, { exact: true })
+      .first()
+      .waitFor({ state: 'visible', timeout: 20000 });
+    await a.page.reload();
+    for (const title of [offlineA, offlineB]) {
+      await a.page
+        .getByText(title, { exact: true })
+        .first()
+        .waitFor({ state: 'visible', timeout: 20000 });
+    }
+    console.log(
+      'Offline disjoint edits from both browsers preserved after reconnect and reload PASS',
+    );
+  }
+
   await Promise.all([a.context.close(), b.context.close()]);
 } catch (error) {
   console.error(

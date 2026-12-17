@@ -116,18 +116,25 @@ disposable node, two independent signed-in browser contexts set the same
 password, sync a real task from browser A to B, add a task on B and sync it
 back to A. The v2 test passed on Holm 0.321.0 and verified that the stored
 sync file is marked encrypted, contains no plaintext task title, and both
-tasks remain visible after A reloads. The first real app test exposed a
+tasks remain visible after A reloads. An optional `HOLM_TEST_OFFLINE=1` run
+then disconnected both browsers, created a different task in each, brought
+A online to upload first, brought B online to download and upload, and had A
+pull B's task. Both edits remained visible after A reloaded. This is a
+**sequential reconnect of disjoint edits**, not simultaneous stale-CAS recovery. The first real app test exposed a
 bundler-specific error-class identity mismatch: the provider's 404 was not
 recognized by the file-format discovery code. The app factory now maps the
 known package errors to the app's error constructors, with a browser test
 covering empty-remote discovery and CAS/auth error identity. Set
-`HOLM_TEST_ORIGIN`,
-`HOLM_TEST_SESSION_A/B` (same member) and optional `HOLM_TEST_CHROMIUM`; never
-use real credentials. A v3/Surgical sync attempt did **not** converge; the
+`HOLM_TEST_ORIGIN`, `HOLM_TEST_SESSION_A/B` (same member), and optional
+`HOLM_TEST_CHROMIUM`; never use real credentials. A v3/Surgical sync attempt did **not** converge; the
 Holm option now hides and overrides that setting and the adapter forces v2.
-This is NOT yet a restore, rotation, offline conflict, scale or durability test.
-The installed Holm binary is 0.321.0; the linked reference is 0.327.0.
-Re-run on the target version.
+This is NOT yet a restore, rotation, simultaneous write-conflict recovery,
+scale or node-durability test. A browser request-interception attempt did not
+produce a reliable app-level 409: the PWA service worker bypassed the route,
+and disabling it changed the app's sync UI behavior. Keep HTTP-level CAS tests
+separate from claims about app-level convergence until a controlled harness
+can reproduce and verify that path. The installed Holm binary is 0.321.0; the
+linked reference is 0.327.0. Re-run on the target version.
 
 To reproduce with a new local Holm instance, review/accept its exact current
 licence for that test DB, initialize in development mode on loopback, start
@@ -140,10 +147,13 @@ should be uploaded.
 ## Remaining work before production use
 
 1. **Recovery and conflicts:** first sync and a basic two-browser round trip work in
-   v2, but test competing first uploads, offline edits, restore points, password
-   rotation and 409 handling through the app UI. Holm's atomic snapshot pair
-   does not allow unconditional primary overwrite. Test the user-visible
-   recovery path rather than relaxing this rule to make a dialog succeed.
+   v2; sequential reconnect of disjoint offline edits also passed. Next,
+   reproduce a **simultaneous** stale-revision 409 through the actual app,
+   confirm the losing client's pending edit survives and converges after
+   retry, then test competing first uploads, restore points and password
+   rotation. Holm's atomic snapshot pair does not allow unconditional primary
+   overwrite. Test the user-visible recovery path rather than relaxing this
+   rule to make a dialog succeed.
 2. **Split-file sync:** a v3/Surgical two-browser run failed to converge. Holm
    now forces v2 even when an inherited setting requests v3. Diagnose the
    state/ops ordering and test crash windows, retries and quota before enabling
