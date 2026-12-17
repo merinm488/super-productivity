@@ -123,6 +123,37 @@ export class HolmFileSyncProvider implements FileSyncProvider<
     return { rev };
   }
 
+  /**
+   * Holm-only atomic snapshot commit. Unlike the generic file adapter's
+   * backup-first force upload, the pair is CAS-checked before either write.
+   * Null means "create only"; it NEVER overwrites an existing primary.
+   */
+  async uploadSnapshotPair(
+    primaryPath: 'sync-data.json' | 'sync-ops.json',
+    dataStr: string,
+    revToMatch: string | null,
+  ): Promise<{ rev: string }> {
+    if (primaryPath !== 'sync-data.json' && primaryPath !== 'sync-ops.json') {
+      throw new InvalidDataSPError('Invalid Holm primary snapshot path');
+    }
+    if (!isEncryptedFile(dataStr) || (revToMatch !== null && !isRevision(revToMatch))) {
+      throw new InvalidDataSPError(
+        'Holm requires an encrypted snapshot and valid revision',
+      );
+    }
+    const response = await this._request('/api/holm-sync/snapshot', {
+      method: 'PUT',
+      headers: new Headers([['Content-Type', 'application/json']]),
+      body: JSON.stringify({ primaryPath, dataStr, revToMatch }),
+    });
+    await this._assertOk(response);
+    const body: unknown = await response.json();
+    const rev = (body as { rev?: unknown } | null)?.rev;
+    if (!isRevision(rev))
+      throw new InvalidDataSPError('Holm snapshot response has no revision');
+    return { rev };
+  }
+
   async removeFile(targetPath: string): Promise<void> {
     const { rev } = await this.getFileRev(targetPath, null);
     const response = await this._request(this._fileUrl(targetPath), {

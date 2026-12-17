@@ -9,15 +9,21 @@ Docker, WebDAV and other sync paths are untouched.
 
 ## What is implemented
 
-`api/main.js` exposes `GET /api/holm-sync/session` and `GET`, `HEAD`, `PUT`,
-`DELETE /api/holm-sync/file?path=<file>`. The session probe returns the signed-in
-member ID (or 401). The file routes store an **opaque** `dataStr` per signed-in
-member in `env.holm.app.member.ds`. A DS transaction compares revisions and
+`api/main.js` exposes `GET /api/holm-sync/session`, `PUT /api/holm-sync/snapshot`,
+and `GET`, `HEAD`, `PUT`, `DELETE /api/holm-sync/file?path=<file>`. The session
+probe returns the signed-in member ID (or 401). The snapshot route accepts
+`{primaryPath:"sync-data.json"|"sync-ops.json",dataStr,revToMatch}`. It checks
+the primary's revision (null means **create only**) before atomically writing
+both its `.bak` and primary in one DS transaction. A stale request changes
+neither file and returns 409; it does not implement an unconditional restore.
+The file routes store an **opaque** `dataStr` per signed-in member in
+`env.holm.app.member.ds`. A DS transaction compares revisions and
 mutates atomically; stale writes return 409. Deletes leave tombstones so
 revisions never reset after delete/recreate. Force PUT is limited to three
 `.bak` artifact names and generated `sync-state__...` files; primary files
 cannot be force overwritten. Uploads are capped at 512 KiB per JSON request.
-PUT/DELETE require an exact same-origin `Origin` header. The server rejects plaintext file markers and malformed ciphertext shapes,
+PUT/DELETE require an exact same-origin `Origin` header. The server rejects
+plaintext file markers and malformed ciphertext shapes,
 but **cannot verify encryption**: the future client provider must encrypt before
 upload, require a key, and reject plaintext downloads. The body-shape check alone
 is not a security guarantee.
@@ -26,19 +32,20 @@ Example _after deploying to a disposable Holm node_, while signed in at the
 app's host (use a same-origin browser request, not an unauthenticated curl):
 
 ```js
-await fetch('/api/holm-sync/file?path=sync-data.json', {
+await fetch('/api/holm-sync/snapshot', {
   method: 'PUT',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
+    primaryPath: 'sync-data.json',
     dataStr: 'pf_CE3__<base64-encrypted-envelope>',
-    revToMatch: null,
+    revToMatch: null, // create primary and backup together, only when absent
   }),
 });
 ```
 
-The response is `{ "rev": "1" }`; GET returns `{ "rev": "1", "dataStr": "..." }`.
-An existing file requires that revision on PUT. DELETE requires an
-`X-Sync-Revision` header with the current revision.
+The response is `{ "rev": "1" }`; GET `/api/holm-sync/file?path=sync-data.json`
+returns `{ "rev": "1", "dataStr": "..." }`. A later snapshot needs the current
+primary revision on PUT. DELETE requires an `X-Sync-Revision` header.
 
 ## Local checks
 
@@ -76,8 +83,12 @@ with `npm ci --ignore-scripts` had a runtime Typia transform error. After
 
 `holm/tests/live-transport.mjs` then passed with two isolated Chromium browser
 contexts signed in as the same disposable member: real `@sp/sync-core`-encrypted
-payload was uploaded/read and decrypted, one stale writer got 409, data survived
-a page reload, and a conditional delete succeeded. Run it only against a
+payload was uploaded/read and decrypted. A later disposable-node run tested
+two simultaneous snapshot commits at the same revision: one won, one got 409,
+and the backup and primary both held the winner. Data survived a page reload;
+conditional delete succeeded. `HolmFileSyncProvider.uploadSnapshotPair` calls
+this endpoint, but is **not called by Super Productivity's sync adapter yet**.
+Run the live test only against a
 disposable loopback Holm node; set `HOLM_TEST_ORIGIN` to its HTTP app origin,
 `HOLM_TEST_SESSION_A/B` to separately minted exact-host test sessions, and
 optionally `HOLM_TEST_CHROMIUM` to a local Chromium executable. Do **not** use
@@ -97,20 +108,21 @@ No real user data should be uploaded.
 
 ## Before calling this an adapter
 
-1. Resolve first-sync and recovery atomically **before** registering the
-   provider. `FileBasedSyncAdapterService._forceUploadWithBakFirst()` writes
-   `.bak` before a force primary write even for the first snapshot, and
-   `_uploadSnapshot()` also uses it for explicit local/restore/key-rotation
-   overwrites. The Holm API correctly rejects force on an existing primary;
-   simply permitting force-create on an absent primary is **not safe**:
-   a racing client can change the backup before the primary create fails.
-   Design a Holm-only atomic backup+primary endpoint with a CAS/absence
-   precondition and safe recovery semantics. Do not remove the guard just to
-   make the setup dialog succeed. Test it under two concurrent first-sync
-   clients and real v2/v3 data. Decide whether file transport is viable or an
-   operation API is required.
-2. Wire the client provider into the app behind an **explicit Holm-only web
-   build/configuration** after resolving the safety gaps. The class in
+1. Connect `uploadSnapshotPair` through the app-side file-sync adapter after
+   guarding this new write in its `_withTargetGuard` proxy. A first sync must
+   use null (create only); explicit restores/rotation need an observed primary
+   revision and a clear 409 recovery path. Cover v2/v3 and concurrent first
+   sync with app E2E. In v3 the state file precedes the ops commit; verify
+   failed commits leave only safe orphan state and do not silently fill quota.
+2. Fix the account-switch boundary before exposing the provider. The file
+   adapter keys persisted cursors/revisions by provider ID, and its target
+   invalidation is wired to config changes, not Holm sign-in changes. A browser
+   switching Holm members could reuse the wrong cursor. Detect a member change
+   and abort in-flight operations without resetting on a same-member reload;
+   test this with unsynced edits (a cursor reset can itself cause a conflict).
+3. Wire the client provider into the app behind an **explicit Holm-only web
+   build/configuration** after resolving these safety gaps. The class in
+   build/configuration\*\* after resolving the safety gaps. The class in
    `@sp/sync-providers/holm` uses same-origin browser `fetch`, maps HTTP 404/409
    to the existing sync errors, checks encrypted transport shapes and refuses
    unsafe primary force writes. It is not registered in the provider factory
@@ -121,13 +133,13 @@ No real user data should be uploaded.
    must refuse uploads; the server's ciphertext-shape check alone does not
    enforce E2EE. Browser log-in is not automatically part of the app's own
    provider setup UI.
-3. Design auth for Electron/Android/iOS. Holm browser sessions are domain-scoped;
+4. Design auth for Electron/Android/iOS. Holm browser sessions are domain-scoped;
    this proof uses those sessions only and **cannot yet authenticate native clients**.
    Never copy a browser session cookie into a different origin or embed admin keys.
-4. Establish strict client-side encryption (including migration from existing
+5. Establish strict client-side encryption (including migration from existing
    providers), production payload size, backup/restore and quota requirements.
    Default Holm Space storage is 100 MB; 512 KiB upload limit is only a spike.
-5. Confirm the generated SPA's CSP, static assets and service-worker scope
+6. Confirm the generated SPA's CSP, static assets and service-worker scope
    on the target Holm version, then ship the built assets with a release tag;
    Holm does not build source code during deploy.
 

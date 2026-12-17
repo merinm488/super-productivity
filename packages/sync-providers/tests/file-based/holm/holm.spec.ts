@@ -59,6 +59,25 @@ describe('Holm browser file transport (not wired into sync UI)', () => {
     expect(request.mock.calls[1][0]).toBe('/api/holm-sync/file?path=sync-data.json');
   });
 
+  it('commits an encrypted snapshot pair with CAS, never by two file requests', async () => {
+    const request = vi.fn().mockResolvedValue(Response.json({ rev: '2' }));
+    const provider = makeProvider(request);
+    expect(await provider.uploadSnapshotPair('sync-data.json', cipher, '1')).toEqual({
+      rev: '2',
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][0]).toBe('/api/holm-sync/snapshot');
+    expect(JSON.parse(request.mock.calls[0][1].body as string)).toEqual({
+      primaryPath: 'sync-data.json',
+      dataStr: cipher,
+      revToMatch: '1',
+    });
+    await expect(
+      provider.uploadSnapshotPair('sync-data.json', 'pf_3__plaintext', null),
+    ).rejects.toBeInstanceOf(InvalidDataSPError);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('sends compare-and-swap revision and permits force only for backup artifacts', async () => {
     const request = vi
       .fn()

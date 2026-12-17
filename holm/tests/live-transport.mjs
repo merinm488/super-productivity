@@ -47,12 +47,24 @@ try {
   );
   const [a, b] = pages;
   assert.equal(a.me, b.me, 'both browsers must be the same test member');
-  const path = `test-${crypto.randomUUID()}.json`;
-  const send = async (page, method, body, revision) =>
+  const path = 'sync-data.json'; // Run ONLY for a fresh, disposable test member.
+  const snapshot = async (page, dataStr, revToMatch) =>
     page.evaluate(
-      async ({ method, body, revision, path }) => {
+      async ({ dataStr, revToMatch }) => {
+        const response = await fetch('/api/holm-sync/snapshot', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ primaryPath: 'sync-data.json', dataStr, revToMatch }),
+        });
+        return { status: response.status, data: await response.json() };
+      },
+      { dataStr, revToMatch },
+    );
+  const send = async (page, method, body, revision, filePath = path) =>
+    page.evaluate(
+      async ({ method, body, revision, path: filePath }) => {
         const response = await fetch(
-          `/api/holm-sync/file?path=${encodeURIComponent(path)}`,
+          `/api/holm-sync/file?path=${encodeURIComponent(filePath)}`,
           {
             method,
             headers: {
@@ -64,14 +76,12 @@ try {
         );
         return { status: response.status, data: await response.json() };
       },
-      { method, body, revision, path },
+      { method, body, revision, path: filePath },
     );
   const v1 = `pf_CE3__${await encrypt(JSON.stringify({ tasks: ['first'] }), password)}`;
   const v2 = `pf_CE3__${await encrypt(JSON.stringify({ tasks: ['first', 'second'] }), password)}`;
-  assert.equal(
-    (await send(a.page, 'PUT', { dataStr: v1, revToMatch: null })).status,
-    200,
-  );
+  const v3 = `pf_CE3__${await encrypt(JSON.stringify({ tasks: ['first', 'third'] }), password)}`;
+  assert.equal((await snapshot(a.page, v1, null)).status, 200);
   const firstRead = await send(b.page, 'GET');
   assert.equal(firstRead.status, 200);
   assert.equal(firstRead.data.rev, '1');
@@ -79,9 +89,20 @@ try {
     JSON.parse(await decrypt(firstRead.data.dataStr.slice('pf_CE3__'.length), password)),
     { tasks: ['first'] },
   );
-  // One client wins; the other must refetch, not blindly overwrite.
-  assert.equal((await send(a.page, 'PUT', { dataStr: v2, revToMatch: '1' })).status, 200);
-  assert.equal((await send(b.page, 'PUT', { dataStr: v1, revToMatch: '1' })).status, 409);
+  // Competing snapshot commits MUST update primary+backup together or not at all.
+  const raced = await Promise.all([snapshot(a.page, v2, '1'), snapshot(b.page, v3, '1')]);
+  assert.deepEqual(raced.map((r) => r.status).sort(), [200, 409]);
+  const winner = raced[0].status === 200 ? v2 : v3;
+  const backup = await send(b.page, 'GET', undefined, undefined, 'sync-data.json.bak');
+  const primary = await send(b.page, 'GET');
+  assert.equal(primary.data.rev, '2');
+  assert.equal(primary.data.dataStr, winner);
+  assert.equal(backup.data.dataStr, winner);
+  assert.equal((await snapshot(b.page, v1, '1')).status, 409);
+  assert.equal(
+    (await send(a.page, 'GET', undefined, undefined, 'sync-data.json.bak')).data.dataStr,
+    winner,
+  );
   await a.page.reload();
   const afterReload = await send(a.page, 'GET');
   assert.equal(afterReload.data.rev, '2');
@@ -89,11 +110,11 @@ try {
     JSON.parse(
       await decrypt(afterReload.data.dataStr.slice('pf_CE3__'.length), password),
     ),
-    { tasks: ['first', 'second'] },
+    { tasks: raced[0].status === 200 ? ['first', 'second'] : ['first', 'third'] },
   );
   assert.equal((await send(a.page, 'DELETE', undefined, '2')).status, 200);
   console.log(
-    'Two isolated browsers: authenticated read/write, real SP ciphertext, stale write 409, reload, conditional delete PASS',
+    'Two isolated browsers: real SP ciphertext, racing snapshot CAS, atomic backup, reload, conditional delete PASS',
   );
   await Promise.all(pages.map(({ context }) => context.close()));
 } finally {
