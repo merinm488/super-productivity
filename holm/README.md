@@ -147,7 +147,10 @@ This is a **safe stop and export**, not an automatic merge or complete import
 workflow. On the winning device, separately use Settings → Sync & Backup →
 Import/Export → Export Data to save its plaintext full backup. Do not use
 **Import from File** to combine the two: it replaces data. Keep both devices
-and both backups until a safe merge path exists. A v3/Surgical sync attempt did **not** converge; the Holm option now hides
+and both backups until a safe merge path exists. See
+[first-sync migration research](./first-sync-migration.md) for the read-only,
+privacy-safe backup analyzer. Its `REVIEW_ONLY` result does **not** produce or
+authorize a merged import. A v3/Surgical sync attempt did **not** converge; the Holm option now hides
 and overrides that setting and the adapter forces v2. This is NOT yet a
 restore, rotation, scale or node-durability test. The installed Holm binary
 is 0.321.0; the linked reference is 0.327.0. Re-run on the target version.
@@ -165,8 +168,10 @@ should be uploaded.
 1. **Recovery and conflicts:** v2 two-browser sync, sequential offline disjoint
    edits and a forced simultaneous disjoint-task 409 all converged. Racing
    two independent **first uploads** stopped safely. The losing client gets
-   a local export and Cancel, but the two histories are **not merged**. Design
-   and test a real non-destructive full-state migration for tasks, projects,
+   a local export and Cancel, but the two histories are **not merged**. The
+   read-only analyzer in `holm/tools/analyze-first-sync.mjs` inventories a
+   narrow, current-shape subset and refuses ambiguous inputs; it never writes
+   or imports. Design and test a real non-destructive full-state migration for tasks, projects,
    archives and settings before advertising this as a general sync backend.
    Do not treat a full-backup import as a merge: it replaces data. Then test
    same-task edits, restore points and password rotation through the app UI.

@@ -2,6 +2,7 @@
 // Two isolated browsers have different local tasks before either has synced.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { analyzeFirstSync } from '../tools/analyze-first-sync.mjs';
 import { chromium } from 'playwright';
 
 const origin = process.env.HOLM_TEST_ORIGIN;
@@ -257,6 +258,20 @@ try {
   assert.match(backup.suggestedFilename(), /^super-productivity-holm-local-.*\.json$/);
   const backupText = await readFile(await backup.path(), 'utf8');
   assert.ok(backupText.includes(loserTitle), 'local backup must retain the losing task');
+  const backupSelfCheck = analyzeFirstSync(
+    JSON.parse(backupText),
+    JSON.parse(backupText),
+  );
+  assert.equal(
+    backupSelfCheck.status,
+    'IDENTICAL',
+    'real backup shape drifted; update triage before use',
+  );
+  console.log(
+    'Real exported backup structural check:',
+    backupSelfCheck.status,
+    backupSelfCheck.reasonCodes,
+  );
   assert.deepEqual(await readPrimary(winner.page), primaryBeforeRetry);
   await conflictDialog.getByRole('button', { name: /Cancel/i }).click();
   await loser.page
