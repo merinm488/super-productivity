@@ -12,8 +12,10 @@ It stores an **opaque** `dataStr` per signed-in member in `env.holm.app.member.d
 A DS transaction compares revisions and mutates atomically; stale writes return 409.
 Deletes leave tombstones so revisions never reset after delete/recreate. Uploads are
 capped at 512 KiB per JSON request. PUT/DELETE require an exact same-origin `Origin`
-header. It never performs encryption: the future client provider must encrypt before
-upload and must not silently fall back to plaintext.
+header. The server rejects plaintext file markers and malformed ciphertext shapes,
+but **cannot verify encryption**: the future client provider must encrypt before
+upload, require a key, and reject plaintext downloads. The body-shape check alone
+is not a security guarantee.
 
 Example *after deploying to a disposable Holm node*, while signed in at the
 app's host (use a same-origin browser request, not an unauthenticated curl):
@@ -21,7 +23,7 @@ app's host (use a same-origin browser request, not an unauthenticated curl):
 ```js
 await fetch('/api/holm-sync/file?path=sync-data.json', {
   method: 'PUT', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ dataStr: 'opaque-client-encrypted-data', revToMatch: null }),
+  body: JSON.stringify({ dataStr: 'pf_CE3__<base64-encrypted-envelope>', revToMatch: null }),
 });
 ```
 
@@ -38,6 +40,8 @@ holm app validate ./holm --spec-v1
 
 These use mocked storage / Holm's static ingestion validator; **they do not
 establish actual Holm transaction semantics or deployed runtime compatibility**.
+Real Holm runtime tests on a fresh test DB require explicit acceptance of Holm's
+licence for that DB. Do not use the pre-existing `~/.holm/data.db` for these tests.
 Do not put real data here yet. No `web/` build has been produced, and no node has
 been deployed or tested.
 
@@ -51,6 +55,9 @@ been deployed or tested.
    existing file-based sync contract. Test format v2/v3, first sync, retries,
    conflict recovery and offline multi-client updates. Decide whether a file
    transport is appropriate or operation-based sync needs a separate protocol.
+   **Current contract is incomplete:** the file adapter force-overwrites backup
+   and generated state files, while this spike rejects all unconditional writes.
+   Never extend force overwrite to the primary sync file without a recovery design.
 3. Design auth for Electron/Android/iOS. Holm browser sessions are domain-scoped;
    this proof uses those sessions only and **cannot yet authenticate native clients**.
    Never copy a browser session cookie into a different origin or embed admin keys.

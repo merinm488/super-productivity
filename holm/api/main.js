@@ -3,6 +3,14 @@
 const COLLECTION = 'sync_files';
 const MAX_BYTES = 512 * 1024;
 const noCache = { 'Cache-Control': 'no-store' };
+// Same wire marker produced by the file-based client. This checks shape, NOT
+// encryption authenticity; only the client's encryption password can do that.
+const encryptedFile = (dataStr) => {
+  const match = /^pf_C?E\d+(?:\.\d+)?__([A-Za-z0-9+/]+={0,2})$/.exec(dataStr);
+  if (!match || match[1].length % 4 !== 0) return false;
+  const padding = match[1].endsWith('==') ? 2 : match[1].endsWith('=') ? 1 : 0;
+  return (match[1].length / 4) * 3 - padding >= 28;
+};
 
 const reply = (body, status = 200) => Response.json(body, { status, headers: noCache });
 const fail = (code, status) => reply({ error: code }, status);
@@ -67,6 +75,7 @@ export default {
         !(body.revToMatch === null || (typeof body.revToMatch === 'string' && /^[1-9][0-9]*$/.test(body.revToMatch)))) {
       return fail('INVALID_REQUEST', 400);
     }
+    if (!encryptedFile(body.dataStr)) return fail('ENCRYPTION_REQUIRED', 400);
     const result = ds.transaction((tx) => {
       const doc = tx.findOne(COLLECTION, { path });
       if (doc && !doc.deleted ? String(doc.revision) !== body.revToMatch : body.revToMatch !== null) {

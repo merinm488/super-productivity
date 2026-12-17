@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import handler from '../api/main.js';
 
+const ciphertext = (label) => `pf_CE3__${Buffer.from(label.padEnd(48, 'x')).toString('base64')}`;
+
 function fixture() {
   const users = new Map();
   let user = 'alice';
@@ -41,23 +43,26 @@ function fixture() {
 test('create, conditional update, tombstone, and recreate preserve monotonic revisions', async () => {
   const { call } = fixture();
   assert.equal((await call('GET')).status, 404);
-  assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: 'encrypted-1', revToMatch: null })).body, { rev: '1' });
-  assert.equal((await call('PUT', 'sync-data.json', { dataStr: 'stale', revToMatch: null })).status, 409);
+  const first = ciphertext('encrypted-1');
+  const second = ciphertext('encrypted-2');
+  const third = ciphertext('encrypted-3');
+  assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: first, revToMatch: null })).body, { rev: '1' });
+  assert.equal((await call('PUT', 'sync-data.json', { dataStr: ciphertext('stale'), revToMatch: null })).status, 409);
   assert.equal((await call('HEAD')).headers.get('X-Sync-Revision'), '1');
-  assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: 'encrypted-2', revToMatch: '1' })).body, { rev: '2' });
+  assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: second, revToMatch: '1' })).body, { rev: '2' });
   assert.equal((await call('DELETE', 'sync-data.json', '1')).status, 409);
   assert.deepEqual((await call('DELETE', 'sync-data.json', '2')).body, { ok: true });
   assert.equal((await call('GET')).status, 404);
-  assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: 'encrypted-3', revToMatch: null })).body, { rev: '4' });
-  assert.deepEqual((await call('GET')).body, { dataStr: 'encrypted-3', rev: '4' });
+  assert.deepEqual((await call('PUT', 'sync-data.json', { dataStr: third, revToMatch: null })).body, { rev: '4' });
+  assert.deepEqual((await call('GET')).body, { dataStr: third, rev: '4' });
 });
 
 test('member isolation and same-origin writes', async () => {
   const f = fixture();
-  await f.call('PUT', 'sync-ops.json', { dataStr: 'alice', revToMatch: null });
+  await f.call('PUT', 'sync-ops.json', { dataStr: ciphertext('alice'), revToMatch: null });
   f.setUser('bob');
   assert.equal((await f.call('GET', 'sync-ops.json')).status, 404);
-  assert.equal((await f.call('PUT', 'sync-ops.json', { dataStr: 'bob', revToMatch: null }, 'https://evil.test')).status, 403);
+  assert.equal((await f.call('PUT', 'sync-ops.json', { dataStr: ciphertext('bob'), revToMatch: null }, 'https://evil.test')).status, 403);
   f.setLoggedIn(false);
   assert.equal((await f.call('GET', 'sync-ops.json')).status, 401);
 });
@@ -65,7 +70,8 @@ test('member isolation and same-origin writes', async () => {
 test('rejects malformed paths, payloads and missing revisions', async () => {
   const { call } = fixture();
   assert.equal((await call('PUT', '../other', { dataStr: 'x', revToMatch: null })).status, 400);
-  assert.equal((await call('PUT', 'good.json', { dataStr: 'x', revToMatch: '0' })).status, 400);
-  assert.equal((await call('PUT', 'good.json', { dataStr: 'x'.repeat(600_000), revToMatch: null })).status, 413);
+  assert.equal((await call('PUT', 'good.json', { dataStr: ciphertext('x'), revToMatch: '0' })).status, 400);
+  assert.equal((await call('PUT', 'good.json', { dataStr: 'pf_3__plaintext', revToMatch: null })).body.error, 'ENCRYPTION_REQUIRED');
+  assert.equal((await call('PUT', 'good.json', { dataStr: ciphertext('x').repeat(10_000), revToMatch: null })).status, 413);
   assert.equal((await call('DELETE', 'good.json', '0')).status, 400);
 });
