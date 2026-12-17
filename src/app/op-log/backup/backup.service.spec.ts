@@ -18,6 +18,25 @@ import { BackupRepairFailedError } from '../core/errors/sync-errors';
 import legacyV10Backup from './test-fixtures/legacy-v10-backup.json';
 import legacyPfV13Partial from '../validation/test-fixtures/legacy-pf-v13-partial-models.json';
 import frozenV18State from '../validation/test-fixtures/frozen-state-v18.15.json';
+import { INBOX_PROJECT } from '../../features/project/project.const';
+import { initialProjectState } from '../../features/project/store/project.reducer';
+import { initialTagState } from '../../features/tag/store/tag.reducer';
+import { menuTreeInitialState } from '../../features/menu-tree/store/menu-tree.reducer';
+import { WorkContextType } from '../../features/work-context/work-context.model';
+import { TaskSharedActions } from '../../root-store/meta/task-shared.actions';
+import { taskSharedCrudMetaReducer } from '../../root-store/meta/task-shared-meta-reducers';
+import {
+  AppDataComplete,
+  CROSS_MODEL_VERSION,
+  MODEL_CONFIGS,
+} from '../model/model-config';
+import {
+  appDataToRootState,
+  createValidAppData,
+  createValidTask,
+  rootStateToAppData,
+} from '../validation/state-validity-test-utils';
+import { validateAppDataProperty, validateFull } from '../validation/validation-fn';
 
 describe('BackupService', () => {
   let service: BackupService;
@@ -171,6 +190,73 @@ describe('BackupService', () => {
     });
 
     service = TestBed.inject(BackupService);
+  });
+
+  it('exports the same valid Inbox snapshots with or without a prior deletion', async () => {
+    spyOn(Date, 'now').and.returnValue(1733000000000);
+    const initial = createValidAppData({
+      project: initialProjectState,
+      tag: initialTagState,
+      menuTree: menuTreeInitialState,
+    });
+    const inboxId = INBOX_PROJECT.id;
+    const initialRoot = appDataToRootState(initial);
+    const reduce = taskSharedCrudMetaReducer((state = initialRoot) => state);
+    const createInboxTask = (id: string): ReturnType<typeof TaskSharedActions.addTask> =>
+      TaskSharedActions.addTask({
+        task: createValidTask(id, { projectId: inboxId }),
+        workContextId: inboxId,
+        workContextType: WorkContextType.PROJECT,
+        isAddToBacklog: false,
+        isAddToBottom: false,
+      });
+    const bFirst = createInboxTask('b-first');
+    const bWithFirst = reduce(initialRoot, bFirst);
+    const b = reduce(bWithFirst, createInboxTask('b-second'));
+
+    // In one history A never had B's first task. In the other it had that
+    // same task and explicitly deleted it before adding A's own tasks.
+    const aAfterDeletion = reduce(
+      bWithFirst,
+      TaskSharedActions.deleteTask({ task: { ...bFirst.task, subTasks: [] } }),
+    );
+    const addATasks = (state: typeof initialRoot): typeof initialRoot =>
+      reduce(reduce(state, createInboxTask('a-first')), createInboxTask('a-second'));
+    const exportSnapshot = async (data: AppDataComplete): Promise<string> => {
+      mockStateSnapshotService.getAllSyncModelDataFromStoreAsync.and.resolveTo(data);
+      const backup = await service.loadCompleteBackup(true);
+      const json = JSON.stringify(backup); // Same serialization as Export Data.
+      const parsed: typeof backup = JSON.parse(json);
+      expect(parsed.crossModelVersion).toBe(CROSS_MODEL_VERSION);
+      expect(Object.keys(parsed.data).sort()).toEqual(Object.keys(MODEL_CONFIGS).sort());
+      expect(validateFull(parsed.data).isValid).toBe(true);
+      expect(
+        validateAppDataProperty('archiveYoung', parsed.data.archiveYoung).success,
+      ).toBe(true);
+      expect(validateAppDataProperty('archiveOld', parsed.data.archiveOld).success).toBe(
+        true,
+      );
+      return json;
+    };
+
+    const independentlyCreatedA = rootStateToAppData(addATasks(initialRoot), initial);
+    const afterDeletionA = rootStateToAppData(addATasks(aAfterDeletion), initial);
+    const stillHasTaskB = rootStateToAppData(b, initial);
+    const withoutDeletion = await exportSnapshot(independentlyCreatedA);
+    const withDeletion = await exportSnapshot(afterDeletionA);
+    await exportSnapshot(stillHasTaskB);
+
+    expect(withDeletion).toBe(withoutDeletion);
+    expect(independentlyCreatedA.project.entities[inboxId]?.taskIds).toEqual([
+      'a-second',
+      'a-first',
+    ]);
+    expect(stillHasTaskB.project.entities[inboxId]?.taskIds).toEqual([
+      'b-second',
+      'b-first',
+    ]);
+    expect(mockStore.dispatch).not.toHaveBeenCalled();
+    expect(mockOpLogStore.runDestructiveStateReplacement).not.toHaveBeenCalled();
   });
 
   it('should refuse a truncated legacy backup with the repair-not-possible message', async () => {

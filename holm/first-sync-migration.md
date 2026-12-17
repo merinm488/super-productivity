@@ -84,16 +84,37 @@ validation. A backup can be structurally suspect even if both copies match.
 The analyzer is intentionally conservative; a refusal is not a verdict that
 recovery is impossible.
 
-## Next implementation gate
+## Snapshot-only migration result
 
-**Result of the first relationship pass:** no safe third-artifact subset has
-been proven. Import validation can miss references, matching non-task data does
-not prove equivalent relationships, and the backup envelope does not establish
-whether a task missing from one side is a deletion or was never present there.
-Two separate Inbox lists also supply no cross-list ordering. Keep the
-export-and-stop workflow. The next experiment is validation-only and offline:
-run the app validator without repair on synthetic current exports, then check
-explicit invariants for a proposed subset before considering an artifact writer.
+**No safe automatic third artifact is proven, even for simple Inbox backups.**
+The [offline export test](../src/app/op-log/backup/backup.service.spec.ts)
+uses synthetic tasks, the real task create/delete reducer, and the same export
+method and JSON serialization as **Export Data**. It supplies in-memory
+snapshots instead of reading a device database, and runs `validateFull` and
+both archive validators on the serialized inputs without defaulting or repair.
+It does not import or generate a third artifact.
+
+The same pair of export files can come from two different histories:
+
+1. A and B each created their own Inbox tasks. A never had B's first task.
+2. A once had B's first task and explicitly deleted it. B still has the task.
+
+A's file is byte-for-byte identical in both histories at the same export time;
+B's file does not change. All inputs pass the validators. Including B's task
+would preserve both independent task sets in the first case but resurrect a
+known deletion in the second. Excluding it would lose a task in the first case.
+The timestamps record export time, not deletion or causal history. The Inbox
+lists record each device's order, but put no constraints on the relative
+placement of A's tasks versus B's. Either A-then-B or B-then-A preserves each
+input's relative order; neither is evidenced as the user's intended order.
+
+Keep **export and stop**. Any future migration design needs evidence outside
+the two snapshots to establish which histories are independent (or an explicit,
+separately designed user decision about what to copy and in what order). Do
+not infer that from disjoint IDs, and do not build an automatic artifact writer
+from these exports alone.
+
+## Requirements for any future migration
 
 Before any automatic first-sync merge or import, a client-side, **offline-only**
 merger would need to create a **third** artifact without touching its two input
