@@ -21,6 +21,21 @@ const browser = await chromium.launch({
   args: ['--no-proxy-server', `--host-resolver-rules=MAP ${url.hostname} 127.0.0.1`],
 });
 
+let raceArrivals = 0;
+let releaseRace;
+const raceReleased = new Promise((resolve) => {
+  releaseRace = resolve;
+});
+let signalBothArrived;
+const bothArrived = new Promise((resolve) => {
+  signalBothArrived = resolve;
+});
+async function holdPrimaryPut() {
+  raceArrivals++;
+  if (raceArrivals === 2) signalBothArrived();
+  await raceReleased;
+}
+
 async function newClient(session) {
   const context = await browser.newContext();
   await context.addCookies([
@@ -33,6 +48,28 @@ async function newClient(session) {
     },
   ]);
   const page = await context.newPage();
+  if (process.env.HOLM_TEST_RACE === '1') {
+    // Intercept the page's fetch BEFORE it enters the PWA service worker.
+    // Playwright route() cannot see requests already owned by that worker.
+    await page.exposeFunction('__holmRaceHold', holdPrimaryPut);
+    await page.addInitScript(() => {
+      const realFetch = window.fetch;
+      window.fetch = async function (input, init) {
+        const path = typeof input === 'string' ? input : input.url;
+        const method = (
+          init?.method || (input instanceof Request ? input.method : 'GET')
+        ).toUpperCase();
+        if (
+          window.__holmRaceArmed &&
+          method === 'PUT' &&
+          path === '/api/holm-sync/file?path=sync-data.json'
+        ) {
+          await window.__holmRaceHold();
+        }
+        return realFetch.apply(this, arguments);
+      };
+    });
+  }
   const syncResponses = [];
   page.on('response', (response) => {
     if (response.url().includes('/api/holm-sync/')) {
@@ -225,6 +262,117 @@ try {
     }
     console.log(
       'Offline disjoint edits from both browsers preserved after reconnect and reload PASS',
+    );
+  }
+
+  if (process.env.HOLM_TEST_RACE === '1') {
+    const raceA = 'Holm simultaneous edit A';
+    const raceB = 'Holm simultaneous edit B';
+    await Promise.all([a.context.setOffline(true), b.context.setOffline(true)]);
+    await addTask(a.page, raceA);
+    await addTask(b.page, raceB);
+    await Promise.all([
+      a.page.evaluate(() => {
+        window.__holmRaceArmed = true;
+      }),
+      b.page.evaluate(() => {
+        window.__holmRaceArmed = true;
+      }),
+    ]);
+    const primaryPut = (page) =>
+      page.waitForResponse(
+        (r) =>
+          new URL(r.url()).searchParams.get('path') === 'sync-data.json' &&
+          r.request().method() === 'PUT' &&
+          [200, 409].includes(r.status()),
+        { timeout: 45000 },
+      );
+    const aPut = primaryPut(a.page);
+    const bPut = primaryPut(b.page);
+    void aPut.catch(() => {});
+    void bPut.catch(() => {});
+    let timeoutId;
+    try {
+      await Promise.all([a.context.setOffline(false), b.context.setOffline(false)]);
+      const clicks = Promise.all([
+        a.page.locator('button.sync-btn').first().click({ noWaitAfter: true }),
+        b.page.locator('button.sync-btn').first().click({ noWaitAfter: true }),
+      ]);
+      void clicks.catch(() => {});
+      await Promise.race([
+        bothArrived,
+        new Promise((_, reject) => {
+          timeoutId = setTimeout(
+            () => reject(new Error('Two app PUTs did not reach the fetch barrier')),
+            30000,
+          );
+        }),
+      ]);
+      await clicks;
+    } finally {
+      clearTimeout(timeoutId);
+      releaseRace(); // Never strand a pending fetch after test failure.
+    }
+    const [responseA, responseB] = await Promise.all([aPut, bPut]);
+    console.log(
+      'Racing first PUT statuses:',
+      responseA.status(),
+      responseB.status(),
+      'intercepts:',
+      raceArrivals,
+    );
+    assert.ok(raceArrivals >= 2);
+    assert.deepEqual([responseA.status(), responseB.status()].sort(), [200, 409]);
+    console.log('App-level racing encrypted PUTs: one 200 and one 409 PASS');
+
+    const loser = responseA.status() === 409 ? a : b;
+    const winner = loser === a ? b : a;
+    const loserTask = loser === a ? raceA : raceB;
+    const winnerTask = loser === a ? raceB : raceA;
+    await loser.page
+      .getByText(loserTask, { exact: true })
+      .first()
+      .waitFor({ state: 'visible' });
+    const retryRead = loser.page.waitForResponse(
+      (r) =>
+        new URL(r.url()).searchParams.get('path') === 'sync-data.json' &&
+        r.request().method() === 'GET' &&
+        r.status() === 200,
+      { timeout: 45000 },
+    );
+    void retryRead.catch(() => {});
+    await loser.page.locator('button.sync-btn').first().click({ noWaitAfter: true });
+    await retryRead;
+    await loser.page
+      .getByText(winnerTask, { exact: true })
+      .first()
+      .waitFor({ state: 'visible', timeout: 20000 });
+    await loser.page.locator('button.sync-btn').first().click({ noWaitAfter: true });
+    const winnerRead = winner.page.waitForResponse(
+      (r) =>
+        new URL(r.url()).searchParams.get('path') === 'sync-data.json' &&
+        r.request().method() === 'GET' &&
+        r.status() === 200,
+      { timeout: 45000 },
+    );
+    void winnerRead.catch(() => {});
+    await winner.page.locator('button.sync-btn').first().click({ noWaitAfter: true });
+    await winnerRead;
+    await winner.page
+      .getByText(loserTask, { exact: true })
+      .first()
+      .waitFor({ state: 'visible', timeout: 20000 });
+    await Promise.all([a.page.reload(), b.page.reload()]);
+    for (const client of [a, b]) {
+      for (const title of [raceA, raceB]) {
+        await client.page
+          .getByText(title, { exact: true })
+          .first()
+          .waitFor({ state: 'visible', timeout: 20000 });
+      }
+    }
+    console.log(
+      'Losing edit survived 409; both clients converged after retries and reload PASS',
     );
   }
 
